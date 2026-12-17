@@ -227,13 +227,15 @@ def test_build_ssl_context_respects_truststore_and_never_disables_verify(
 ) -> None:
     import ssl
 
+    from naskah_lint import net
     from naskah_lint.analyzers import bib_verifier
 
     ctx = bib_verifier._build_ssl_context()
     assert isinstance(ctx, ssl.SSLContext)
     assert ctx.verify_mode != ssl.CERT_NONE
 
-    monkeypatch.setattr(bib_verifier, "truststore", None)
+    # v0.2b: konfigurasi SSL dipindah ke modul bersama naskah_lint.net.
+    monkeypatch.setattr(net, "truststore", None)
     fallback_ctx = bib_verifier._build_ssl_context()
     assert isinstance(fallback_ctx, ssl.SSLContext)
     assert fallback_ctx.verify_mode != ssl.CERT_NONE

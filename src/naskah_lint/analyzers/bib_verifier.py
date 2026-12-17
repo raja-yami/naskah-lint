@@ -11,12 +11,7 @@ from urllib.parse import quote
 import httpx
 from rapidfuzz import fuzz
 
-try:
-    import truststore
-except ImportError:  # pragma: no cover - optional fallback when truststore is absent
-    truststore = None  # type: ignore[assignment]
-
-from naskah_lint import __version__
+from naskah_lint import net
 from naskah_lint.models.schemas import Citation, Issue, IssueCategory, Severity
 from naskah_lint.storage.cache import (
     LocalCache,
@@ -27,10 +22,8 @@ from naskah_lint.storage.cache import (
 CROSSREF_API_BASE = "https://api.crossref.org/works"
 OPENALEX_API_BASE = "https://api.openalex.org/works"
 
-DEFAULT_USER_AGENT = (
-    f"naskah-lint/{__version__} "
-    "(https://github.com/naskah-lint/naskah-lint; mailto:maintainers@naskah-lint.org)"
-)
+# Bawaan tanpa email; NASKAH_LINT_MAILTO (env) menambahkan "mailto:" saat klien dibuat.
+DEFAULT_USER_AGENT = net.user_agent()
 
 _TITLE_MIN_CANDIDATE_SCORE = 55.0
 _TITLE_MATCH_THRESHOLD = 75.0
@@ -39,9 +32,7 @@ _AUTHOR_MATCH_THRESHOLD = 75.0
 
 def _build_ssl_context() -> ssl.SSLContext:
     """Create an SSL context using the OS CA store via truststore when available."""
-    if truststore is not None:
-        return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    return ssl.create_default_context()
+    return net.build_ssl_context()
 
 
 @dataclass
@@ -157,6 +148,7 @@ def _normalize_openalex_work(work: dict[str, Any]) -> dict[str, Any]:
         "authors": authors,
         "year": year,
         "doi": doi,
+        "openalex_id": str(work.get("id") or "") or None,
     }
 
 
@@ -167,13 +159,13 @@ class BibVerifier:
         self,
         cache: LocalCache | None = None,
         client: httpx.Client | None = None,
-        timeout: float = 8.0,
-        user_agent: str = DEFAULT_USER_AGENT,
+        timeout: float = net.DEFAULT_TIMEOUT,
+        user_agent: str | None = None,
     ) -> None:
         self.cache = cache if cache is not None else LocalCache()
         self._client = client
         self.timeout = timeout
-        self.user_agent = user_agent
+        self.user_agent = user_agent or net.user_agent()
         self.last_notes: list[str] = []
 
     def verify_entries(
@@ -201,12 +193,7 @@ class BibVerifier:
         client = self._client
         owns_client = False
         if online and client is None:
-            client = httpx.Client(
-                timeout=self.timeout,
-                headers={"User-Agent": self.user_agent},
-                follow_redirects=True,
-                verify=_build_ssl_context(),
-            )
+            client = net.make_client(self.timeout, self.user_agent)
             owns_client = True
 
         try:
@@ -316,7 +303,9 @@ class BibVerifier:
         try:
             if entry.doi:
                 doi = normalize_doi(entry.doi)
-                resp = client.get(f"{CROSSREF_API_BASE}/{quote(doi, safe='')}")
+                resp = client.get(
+                    f"{CROSSREF_API_BASE}/{quote(doi, safe='')}", params=net.crossref_params()
+                )
                 if resp.status_code == 404:
                     return {"status": "not_found", "source": "crossref"}, None
                 if resp.status_code == 429 or resp.status_code >= 500:
@@ -333,7 +322,7 @@ class BibVerifier:
                 return {"status": "not_found", "source": "crossref"}, None
             resp = client.get(
                 CROSSREF_API_BASE,
-                params={"query.bibliographic": query_text, "rows": 3},
+                params={"query.bibliographic": query_text, "rows": 3, **net.crossref_params()},
             )
             if resp.status_code == 429 or resp.status_code >= 500:
                 return None, f"HTTP {resp.status_code}"
@@ -351,7 +340,7 @@ class BibVerifier:
         except httpx.TimeoutException:
             return None, "timeout"
         except (httpx.RequestError, httpx.HTTPStatusError, ValueError) as exc:
-            return None, str(exc)
+            return None, net.redact(str(exc))
 
     def _query_openalex(
         self,
@@ -362,7 +351,7 @@ class BibVerifier:
             if entry.doi:
                 doi = normalize_doi(entry.doi)
                 url = f"{OPENALEX_API_BASE}/https://doi.org/{quote(doi, safe='')}"
-                resp = client.get(url)
+                resp = client.get(url, params=net.openalex_params())
                 if resp.status_code == 404:
                     return {"status": "not_found", "source": "openalex"}, None
                 if resp.status_code == 429 or resp.status_code >= 500:
@@ -378,7 +367,7 @@ class BibVerifier:
                 return {"status": "not_found", "source": "openalex"}, None
             resp = client.get(
                 OPENALEX_API_BASE,
-                params={"search": query_text, "per-page": 3},
+                params={"search": query_text, "per-page": 3, **net.openalex_params()},
             )
             if resp.status_code == 429 or resp.status_code >= 500:
                 return None, f"HTTP {resp.status_code}"
@@ -396,7 +385,7 @@ class BibVerifier:
         except httpx.TimeoutException:
             return None, "timeout"
         except (httpx.RequestError, httpx.HTTPStatusError, ValueError) as exc:
-            return None, str(exc)
+            return None, net.redact(str(exc))
 
     def _build_search_query(self, entry: Citation) -> str:
         parts: list[str] = []
