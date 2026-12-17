@@ -64,6 +64,11 @@ thresholds:
   internal_dup_min_shared_words: 24
   internal_dup_min_sentence_words: 12
 
+  # GROUND-002 (v0.2b): kalimat bersitasi vs abstrak sumber. Semua temuan INFO.
+  abstract_grounding_min_score: 0.02
+  abstract_grounding_max_shared_terms: 1
+  abstract_grounding_max_issues: 15
+  abstract_max_requests: 60
 checks:
   slop_linter: true
   citation_sync: true
@@ -73,3 +78,6 @@ checks:
   source_grounding: false  # ./refs/ belum tersedia (v0.3)
   similarity: false        # ./refs/ belum tersedia (v0.3)
   claim_auditor: false
+  # GROUND-002 (v0.2b, opt-in): pakai abstrak dari cache lokal; ambil dari OpenAlex/
+  # Crossref hanya bila --online (yang dikirim hanya DOI/OpenAlex ID, bukan teks naskah).
+  abstract_grounding: false

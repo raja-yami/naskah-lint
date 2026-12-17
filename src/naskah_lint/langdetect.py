@@ -35,8 +35,12 @@ DECISIVE_SHARE = 0.75
 """Porsi minimum salah satu bahasa terhadap seluruh kata fungsi yang cocok."""
 
 
-def detect_language(text: str) -> str:
-    """Return ``"id"`` or ``"en"``, or ``"auto"`` when the text is too short or ambiguous."""
+def detect_language(text: str, min_words: int = MIN_FUNCTION_WORDS) -> str:
+    """Return ``"id"`` or ``"en"``, or ``"auto"`` when the text is too short or ambiguous.
+
+    ``min_words`` dapat diturunkan untuk unit pendek (mis. satu kalimat di GROUND-002);
+    bawaannya tetap ``MIN_FUNCTION_WORDS`` untuk deteksi tingkat dokumen.
+    """
     id_hits = en_hits = 0
     for token in _TOKEN.findall(text.lower()):
         if token in _ID_WORDS:
@@ -44,7 +48,7 @@ def detect_language(text: str) -> str:
         elif token in _EN_WORDS:
             en_hits += 1
     total = id_hits + en_hits
-    if total < MIN_FUNCTION_WORDS:
+    if total < min_words:
         return AUTO
     if id_hits / total >= DECISIVE_SHARE:
         return "id"

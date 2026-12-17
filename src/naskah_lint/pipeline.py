@@ -6,6 +6,9 @@ from pathlib import Path
 from typing import Any
 
 from naskah_lint import __version__
+from naskah_lint.analyzers.abstract_fetcher import DEFAULT_MAX_REQUESTS as DEFAULT_ABSTRACT_REQUESTS
+from naskah_lint.analyzers.abstract_fetcher import AbstractFetcher
+from naskah_lint.analyzers.abstract_grounding import AbstractGroundingAnalyzer
 from naskah_lint.analyzers.bib_verifier import BibVerifier
 from naskah_lint.analyzers.citation_sync import CitationSyncAnalyzer
 from naskah_lint.analyzers.internal_grounding import InternalGroundingAnalyzer
@@ -98,6 +101,25 @@ def run_check(
         metrics["bib_checked"] = bib_result.checked_count
         metrics["bib_cache_hits"] = bib_result.cache_hits
         metrics["bib_network_queries"] = bib_result.network_queries
+    if config.checks.get("abstract_grounding", False):
+        # Setelah BibVerifier: kandidat berkeyakinan tinggi untuk entri tanpa DOI sudah di-cache.
+        # Offline: hanya abstrak yang sudah ada di cache lokal yang dipakai.
+        fetcher = AbstractFetcher(
+            LocalCache(cache_db),
+            max_requests=int(
+                config.thresholds.get("abstract_max_requests", DEFAULT_ABSTRACT_REQUESTS)
+            ),
+        )
+        fetched = fetcher.fetch(document.bibliography_entries, online=online)
+        abstract_grounding = AbstractGroundingAnalyzer()
+        issues.extend(abstract_grounding.analyze(document, config, fetched.abstracts))
+        notes.extend(fetched.notes)
+        notes.extend(abstract_grounding.last_notes)
+        metrics.update(abstract_grounding.last_metrics)
+        metrics["abstracts_available"] = sum(1 for r in fetched.abstracts.values() if r.abstract)
+        metrics["abstracts_unavailable"] = fetched.unavailable
+        metrics["abstract_cache_hits"] = fetched.cache_hits
+        metrics["abstract_network_requests"] = fetched.network_requests
 
     for name, label in STUB_CHECKS.items():
         if config.checks.get(name):

@@ -57,6 +57,7 @@ Ketentuan:
 - Pola kembar bahasa diberi id yang hanya berbeda di segmen bahasa (`GRD-ID-NUM-001` dan `GRD-EN-NUM-001`). Bila keduanya mengenali potongan teks yang sama (mode `auto`), temuan dilebur menjadi satu pemicu.
 - Gunakan tanda kutip tunggal untuk regex di YAML agar `\b` dan `\s` tidak ditafsirkan sebagai escape.
 - Pola `external_study`/`numeric_claim` sebaiknya spesifik. Pola yang terlalu longgar akan memperbanyak temuan palsu pada bagian hasil dan data sendiri.
+- `GROUND-002` (v0.2b) tidak memakai file pola YAML. Pengaturannya di profil: `checks.abstract_grounding` (bawaan `false`), `thresholds.abstract_grounding_min_score` (0,02), `thresholds.abstract_grounding_max_shared_terms` (1), `thresholds.abstract_grounding_max_issues` (15), dan `thresholds.abstract_max_requests` (60 permintaan jaringan per run).
 - Pengecualian bagian naskah diatur di profil, bukan di file pola: `grounding_exempt_sections`, `grounding_exempt_numeric_sections` (hanya pemicu angka), dan `duplication_exempt_sections`. Isinya regex judul bagian (tidak peka huruf besar/kecil) dan berlaku juga untuk subbab di bawahnya. Ambang ada di `thresholds` (lihat [architecture.md](architecture.md)).
 
 ## Prinsip Pembuatan Aturan
