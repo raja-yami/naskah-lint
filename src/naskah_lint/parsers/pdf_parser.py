@@ -34,6 +34,29 @@ _PAGE_RANGE_URL_CONT = re.compile(
 )
 _BIB_YEAR_PATTERN = re.compile(r"(?:^|[.(,\s])(?:19|20)\d{2}[a-z]?(?:[.)\s,]|$)")
 _SENTENCE_END = re.compile(r"[.?!:][\"'\u201d\u2019)]*$")
+# Baris daftar isi: judul + titik pengisi + nomor halaman (mis. "4.2 Hasil........ 25").
+_DOT_LEADER = re.compile(
+    r"(?:[.\u2026\u00b7]\s?){4,}\s*(?:\d{1,4}|[ivxlc]{1,6})\s*$", re.IGNORECASE
+)
+_TOC_WRAP_LEAD = re.compile(r"^\s*(?:\d|bab\b|gambar\b|tabel\b|lampiran\b|daftar\b|[A-ZÀ-Þ])")
+_ID_NUMBER = re.compile(r"\bN[IP]M\b|\d{6,}")
+
+# Toleransi celah antarkata proporsional terhadap ukuran font (pdfplumber `x_tolerance_ratio`).
+# Diukur pada korpus: 0,20 memisahkan kata pada font jurnal 6-8 pt (celah 1,3-1,6 pt) tanpa
+# memecah angka desimal ("11,59%") pada font 12 pt. 0,15 sudah memecah angka, 0,25 mulai
+# menyatukan kata lagi pada font kecil.
+_WORD_GAP_RATIO = 0.20
+# Zona header/footer sebagai pecahan tinggi halaman. Zona atas inti sama dengan v0.1;
+# baris pada zona atas diperluas (kop surat) hanya dibuang bila posisinya konsisten.
+_TOP_ZONE = 0.14
+_TOP_ZONE_EXTENDED = 0.20
+_BOTTOM_ZONE = 0.86
+_NEAR_BOTTOM_EDGE = 0.80
+_Y_CONSISTENCY = 3.0
+_EXT_TOP = "top_ext"
+_MIN_FRAGMENT_LEN = 12
+_PARITY_MIN_PAGES = 3
+_PARITY_MIN_SHARE = 0.6
 
 _COMMON_HEADINGS = frozenset(
     {
@@ -95,8 +118,79 @@ class _Row:
 
 
 def _normalize_margin(text: str) -> str:
+    """Kunci header/footer: huruf kecil, angka jadi '#', tanpa spasi (tahan kata menyatu)."""
     collapsed = normalize_ws(text).lower()
-    return re.sub(r"\d+", "#", collapsed)
+    return re.sub(r"\s+", "", re.sub(r"\d+", "#", collapsed))
+
+
+def _verbatim_margin(text: str) -> str:
+    """Kunci kop surat: huruf kecil tanpa spasi, angka dipertahankan."""
+    return re.sub(r"\s+", "", normalize_ws(text).lower())
+
+
+def _page_bounds(page: Any, width: float, height: float) -> tuple[float, float, float, float]:
+    """Batas halaman (x0, top, x1, bottom); jatuh ke (0, 0, width, height) bila tak tersedia."""
+    bbox = getattr(page, "bbox", None)
+    if (
+        isinstance(bbox, (tuple, list))
+        and len(bbox) == 4
+        and all(isinstance(v, (int, float)) for v in bbox)
+    ):
+        return float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])
+    return 0.0, 0.0, width, height
+
+
+def _extract_page_words(page: Any, width: float, height: float) -> tuple[list[_Word], int]:
+    """Ambil kata satu halaman; kata yang pusatnya di luar halaman dibuang dan dihitung.
+
+    Sebagian PDF menyimpan layer teks tersembunyi di luar area halaman (mis. versi pracetak
+    pada x > lebar halaman); tanpa penyaringan ini teksnya ikut terbaca sebagai isi naskah.
+    """
+    raw_words: list[dict[str, Any]] = page.extract_words(
+        x_tolerance_ratio=_WORD_GAP_RATIO,
+        y_tolerance=3,
+        keep_blank_chars=False,
+        use_text_flow=False,
+    )
+    left, top, right, bottom = _page_bounds(page, width, height)
+    words: list[_Word] = []
+    off_page = 0
+    for w in raw_words:
+        text = str(w.get("text", ""))
+        if not text.strip():
+            continue
+        x0, x1 = float(w["x0"]), float(w["x1"])
+        w_top, w_bottom = float(w["top"]), float(w["bottom"])
+        center_x, center_y = (x0 + x1) / 2.0, (w_top + w_bottom) / 2.0
+        if not (left <= center_x <= right and top <= center_y <= bottom):
+            off_page += 1
+            continue
+        words.append(_Word(text=text, x0=x0, x1=x1, top=w_top, bottom=w_bottom))
+    return words, off_page
+
+
+def _drop_toc_lines(pages_lines: list[list[_Line]]) -> tuple[list[list[_Line]], int]:
+    """Buang baris daftar isi (titik pengisi + nomor halaman) beserta lanjutan judulnya."""
+    dropped = 0
+    cleaned: list[list[_Line]] = []
+    for lines in pages_lines:
+        drop = [bool(_DOT_LEADER.search(line.text)) for line in lines]
+        for idx in range(1, len(lines)):
+            prev, curr = lines[idx - 1], lines[idx]
+            if (
+                drop[idx]
+                and not drop[idx - 1]
+                and not _DOT_LEADER.search(prev.text)
+                and not _SENTENCE_END.search(prev.text)
+                and len(prev.text.split()) <= 12
+                and _TOC_WRAP_LEAD.match(prev.text)
+                and 0 <= curr.top - prev.bottom <= (prev.bottom - prev.top) * 0.9
+                and abs(prev.x0 - curr.x0) < 40.0
+            ):
+                drop[idx - 1] = True
+        dropped += sum(drop)
+        cleaned.append([line for line, flag in zip(lines, drop, strict=True) if not flag])
+    return cleaned, dropped
 
 
 def _group_words_into_rows(words: list[_Word], y_tolerance: float = 3.5) -> list[_Row]:
@@ -238,64 +332,101 @@ def _order_page_lines(words: list[_Word], page_width: float, page_num: int) -> l
 def _strip_running_headers_footers(
     pages_lines: list[list[_Line]], page_heights: list[float]
 ) -> list[list[_Line]]:
+    """Buang header/footer berulang pada zona atas/bawah halaman.
+
+    Baris dianggap berulang bila (a) muncul di cukup banyak halaman, atau (b) muncul di
+    mayoritas halaman berparitas sama (header jurnal yang berganti genap/ganjil). Baris di
+    luar zona atas/bawah tidak pernah dibuang. Baris pada zona atas yang diperluas (kop surat,
+    14%-20% tinggi halaman) hanya dibuang bila posisi vertikalnya konsisten antarhalaman.
+    """
     num_pages = len(pages_lines)
     if num_pages == 0:
         return pages_lines
 
-    margin_counts: Counter[tuple[str, str]] = Counter()
+    key_pages: Counter[tuple[str, str]] = Counter()
+    key_parity: Counter[tuple[str, str, int]] = Counter()
+    key_tops: dict[tuple[str, str], list[float]] = {}
     if num_pages >= 2:
-        for lines, height in zip(pages_lines, page_heights, strict=True):
-            if not lines:
-                continue
-            seen_on_page: set[tuple[str, str]] = set()
+        for page_idx, (lines, height) in enumerate(zip(pages_lines, page_heights, strict=True)):
+            seen: dict[tuple[str, str], float] = {}
             for line in lines:
-                if line.top <= height * 0.14:
-                    seen_on_page.add(("top", _normalize_margin(line.text)))
-                if line.bottom >= height * 0.86:
-                    seen_on_page.add(("bottom", _normalize_margin(line.text)))
-            for key in seen_on_page:
-                margin_counts[key] += 1
+                norm = _normalize_margin(line.text)
+                if not norm:
+                    continue
+                if line.top <= height * _TOP_ZONE:
+                    seen.setdefault(("top", norm), line.top)
+                elif line.top <= height * _TOP_ZONE_EXTENDED:
+                    # Zona diperluas: cocokkan teks apa adanya (angka tidak dinormalkan) agar
+                    # baris isi bernomor ("Isi halaman 1/2/...") tidak dianggap kop.
+                    seen.setdefault((_EXT_TOP, _verbatim_margin(line.text)), line.top)
+                if line.bottom >= height * _BOTTOM_ZONE:
+                    seen.setdefault(("bottom", norm), line.top)
+            for key, top in seen.items():
+                key_pages[key] += 1
+                key_parity[(key[0], key[1], page_idx % 2)] += 1
+                key_tops.setdefault(key, []).append(top)
 
+    pages_in_parity = {0: (num_pages + 1) // 2, 1: num_pages // 2}
     min_pages = 2 if num_pages == 2 else max(3, (num_pages + 1) // 2)
-    repeated = {key for key, count in margin_counts.items() if count >= min_pages}
-    repeated_fragments = {norm for (_pos, norm) in repeated if len(norm) >= 10}
+    repeated: set[tuple[str, str]] = set()
+    for key, count in key_pages.items():
+        parity_hit = num_pages >= 2 * _PARITY_MIN_PAGES and any(
+            key_parity[(key[0], key[1], parity)] >= _PARITY_MIN_PAGES
+            and key_parity[(key[0], key[1], parity)] >= pages_in_parity[parity] * _PARITY_MIN_SHARE
+            for parity in (0, 1)
+        )
+        if count < min_pages and not parity_hit:
+            continue
+        tops = key_tops[key]
+        if key[0] == _EXT_TOP and max(tops) - min(tops) > _Y_CONSISTENCY:
+            continue
+        repeated.add(key)
+    fragments: dict[str, set[str]] = {"top": set(), "bottom": set()}
+    for pos, norm in repeated:
+        if pos in fragments and len(norm) >= _MIN_FRAGMENT_LEN:
+            fragments[pos].add(norm)
 
     cleaned_pages: list[list[_Line]] = []
     for lines, height in zip(pages_lines, page_heights, strict=True):
         kept: list[_Line] = []
         last_idx = len(lines) - 1
         for idx, line in enumerate(lines):
-            is_top = line.top <= height * 0.14
-            is_bottom = line.bottom >= height * 0.86
-            is_near_bottom_edge = idx >= max(0, last_idx - 1) and line.bottom >= height * 0.80
+            in_top_core = line.top <= height * _TOP_ZONE
+            in_top_ext = not in_top_core and line.top <= height * _TOP_ZONE_EXTENDED
+            is_bottom = line.bottom >= height * _BOTTOM_ZONE
+            is_near_bottom_edge = (
+                idx >= max(0, last_idx - 1) and line.bottom >= height * _NEAR_BOTTOM_EDGE
+            )
             norm = _normalize_margin(line.text)
-            if is_top and (
-                ("top", norm) in repeated
-                or any(frag in norm for frag in repeated_fragments)
+            if in_top_core and (
+                ("top", norm) in repeated or any(frag in norm for frag in fragments["top"])
             ):
+                continue
+            if in_top_ext and (_EXT_TOP, _verbatim_margin(line.text)) in repeated:
                 continue
             if (is_bottom or is_near_bottom_edge) and (
                 ("bottom", norm) in repeated
-                or any(frag in norm for frag in repeated_fragments)
+                or any(frag in norm for frag in fragments["bottom"])
             ):
                 continue
-            if (is_top or is_bottom) and _STANDALONE_PAGE_NUM.match(line.text):
+            if (in_top_core or is_bottom) and _STANDALONE_PAGE_NUM.match(line.text):
                 continue
             kept.append(line)
         cleaned_pages.append(kept)
     return cleaned_pages
 
-
 def _detect_heading(text: str, *, in_bibliography: bool = False) -> tuple[bool, int]:
     stripped = text.strip()
     if len(stripped) < 2 or len(stripped) > 90:
         return False, 1
+    if _DOT_LEADER.search(stripped):
+        return False, 1  # baris daftar isi, bukan heading
     if is_bibliography_title(stripped):
         return True, 1
     if _BAB_HEADING.match(stripped) and len(stripped.split()) <= 10:
         return True, 1
     num_match = _NUM_HEADING.match(stripped)
-    if num_match:
+    if num_match and not _ID_NUMBER.search(stripped):
         first_num = int(num_match.group(1).split(".")[0])
         rest = num_match.group(2).strip()
         has_long_colon_clause = ":" in rest and len(rest.split(":", 1)[1].split()) >= 3
@@ -433,6 +564,89 @@ def _reconstruct_blocks(lines: list[_Line]) -> list[Block]:
         prev_line = line
 
     flush()
+    return _assign_heading_levels(_demote_list_runs(blocks))
+
+
+def _top_level_number(block: Block) -> int | None:
+    """Nomor heading bernomor satu tingkat ("5. Hasil"); None untuk selainnya."""
+    if block.kind != "heading":
+        return None
+    match = _NUM_HEADING.match(block.text)
+    if match and "." not in match.group(1):
+        return int(match.group(1))
+    return None
+
+
+def _demote_list_runs(blocks: list[Block]) -> list[Block]:
+    """Gabungkan >= 3 butir bernomor berurutan tanpa isi di antaranya menjadi satu paragraf.
+
+    Pola seperti skala hedonik "1. Putih 2. Putih kekuningan ... 5. Coklat" atau daftar nama
+    pada sampul adalah butir daftar, bukan heading bagian.
+    """
+    result: list[Block] = []
+    idx = 0
+    while idx < len(blocks):
+        number = _top_level_number(blocks[idx])
+        if number is not None and len(blocks[idx].text.split()) <= 6:
+            end = idx + 1
+            previous = number
+            while end < len(blocks):
+                following = _top_level_number(blocks[end])
+                if (
+                    following is None
+                    or following != previous + 1
+                    or len(blocks[end].text.split()) > 6
+                ):
+                    break
+                previous = following
+                end += 1
+            if end - idx >= 3:
+                result.append(
+                    Block(
+                        text=" ".join(b.text for b in blocks[idx:end]),
+                        kind="paragraph",
+                        level=1,
+                        page=blocks[idx].page,
+                    )
+                )
+                idx = end
+                continue
+        result.append(blocks[idx])
+        idx += 1
+    return result
+
+
+def _assign_heading_levels(blocks: list[Block]) -> list[Block]:
+    """Heading bernomor yang nomornya mundur menjadi anak heading sebelumnya.
+
+    Contoh: "1. Sebelum pemanggangan" setelah "5. Hasil Pengamatan > A. Tahap 1" bukan bagian
+    level 1 baru, sehingga rantai bagian induk (dipakai pengecualian profil) tidak terputus.
+    Heading level 1 tak bernomor (BAB, Daftar Pustaka, ...) mengulang penghitungan nomor.
+    """
+    last_top: int | None = None
+    last_child: int | None = None
+    child_level = 2
+    previous_level: int | None = None
+    for block in blocks:
+        if block.kind != "heading":
+            continue
+        number = _top_level_number(block)
+        if number is not None:
+            if last_child is not None and number == last_child + 1:
+                block.level = child_level  # lanjutan daftar anak yang sama
+                last_child = number
+            elif last_top is None or number > last_top or previous_level is None:
+                last_top = number
+                last_child = None
+            else:
+                child_level = min(3, previous_level + 1)
+                block.level = child_level
+                last_child = number
+        else:
+            last_child = None
+            if block.level == 1:
+                last_top = None
+        previous_level = block.level
     return blocks
 
 
@@ -449,29 +663,15 @@ class PdfParser(BaseParser):
         """Extract structured sections, paragraphs, and citations from a PDF manuscript."""
         try:
             with pdfplumber.open(path) as pdf:
+                off_page_words = 0
                 pages_words: list[list[_Word]] = []
                 page_widths: list[float] = []
                 page_heights: list[float] = []
                 for page in pdf.pages:
                     width = float(page.width or 595.0)
                     height = float(page.height or 842.0)
-                    raw_words: list[dict[str, Any]] = page.extract_words(
-                        x_tolerance=3,
-                        y_tolerance=3,
-                        keep_blank_chars=False,
-                        use_text_flow=False,
-                    )
-                    words = [
-                        _Word(
-                            text=str(w["text"]),
-                            x0=float(w["x0"]),
-                            x1=float(w["x1"]),
-                            top=float(w["top"]),
-                            bottom=float(w["bottom"]),
-                        )
-                        for w in raw_words
-                        if str(w.get("text", "")).strip()
-                    ]
+                    words, dropped = _extract_page_words(page, width, height)
+                    off_page_words += dropped
                     pages_words.append(words)
                     page_widths.append(width)
                     page_heights.append(height)
@@ -500,8 +700,21 @@ class PdfParser(BaseParser):
             for idx, (words, width) in enumerate(zip(pages_words, page_widths, strict=True))
         ]
         cleaned_pages = _strip_running_headers_footers(pages_lines, page_heights)
+        cleaned_pages, toc_lines = _drop_toc_lines(cleaned_pages)
         all_lines = [line for page in cleaned_pages for line in page]
         blocks = _reconstruct_blocks(all_lines)
+
+        warnings: list[str] = []
+        if off_page_words:
+            warnings.append(
+                f"{off_page_words} kata berada di luar area halaman (kemungkinan layer teks "
+                "tersembunyi) dan diabaikan."
+            )
+        if toc_lines:
+            warnings.append(
+                f"{toc_lines} baris daftar isi (titik pengisi + nomor halaman) dilewati "
+                "dari analisis."
+            )
 
         return assemble_document(
             path,
@@ -511,6 +724,6 @@ class PdfParser(BaseParser):
             metadata={
                 "page_count": len(pages_words),
                 "is_scanned_pdf": False,
-                "parse_warnings": [],
+                "parse_warnings": warnings,
             },
         )
