@@ -6,7 +6,7 @@ Transparansi adalah bagian utama dari proyek ini. Berikut hal-hal yang secara me
 2. **Tidak Menjamin Skor AI Detector 0%:** Alat detektor AI komersial bekerja secara probabilistik dan sering memberi *false positive* pada tulisan akademik formal manusia. Tujuan `naskah-lint` adalah meningkatkan kejernihan dan ketepatan sitasi, bukan mengakali detektor.
 3. **Bergantung pada Ketersediaan PDF di `./refs/` (untuk pemeriksaan isi sumber):** Kutipan dari buku cetak fisik, arsip non-digital, atau jurnal berbayar yang PDF-nya tidak diletakkan di `./refs/` tidak dapat diverifikasi isinya oleh modul `source_grounding` maupun `similarity` terhadap PDF. Kedua modul itu masih stub (roadmap v0.3). Audit draf mandiri (v0.2a) tidak membutuhkan `./refs/`.
 4. **Bukan Penilai Kebakuan Ilmiah Mutlak:** Alat ini tidak dapat menggantikan bimbingan dosen pembimbing dalam menilai kebaruan riset, validitas rancangan eksperimen, atau ketepatan interpretasi statistik.
-5. **Status Implementasi (`v0.2a`, paket berversi `0.1.x`):** Parser `.md`, `.docx`, dan `.pdf` berbasis teks, `SlopLinter`, `CitationSyncAnalyzer`, `BibVerifier`, dan audit draf mandiri sudah aktif. Parser `.tex`, OCR PDF scan, pemeriksaan terhadap PDF di `./refs/`, abstract grounding online (v0.2b), dan `ClaimAuditor` belum tersedia.
+5. **Status Implementasi (`v0.2b`, paket `0.2.0`):** Parser `.md`, `.docx`, dan `.pdf` berbasis teks, `SlopLinter`, `CitationSyncAnalyzer`, `BibVerifier`, audit draf mandiri, dan `GROUND-002` (opt-in, semua `INFO`) sudah aktif. Parser `.tex`, OCR PDF scan, pemeriksaan terhadap PDF di `./refs/`, dan `ClaimAuditor` belum tersedia (v0.3).
 
 ## Keterbatasan Audit Draf Mandiri (`GROUND-001`, `SIM-001`)
 

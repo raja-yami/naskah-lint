@@ -29,7 +29,7 @@ Naskah (.md / .docx / .pdf) + rules/*.yaml    (.tex dan ./refs/*.pdf: roadmap)
 
 `pipeline.py` menyambungkan layer 1, 2, dan 4: `run_check(path, profile, rules_dir, language, online=..., cache_db=...)` memilih parser dari ekstensi, menjalankan analyzer yang diaktifkan profil (`checks:`), lalu mengembalikan `(Document, AuditReport)`. `cli.py` hanya memvalidasi argumen, memanggil `run_check`, dan memanggil reporter.
 
-## Status modul (v0.2a)
+## Status modul (v0.2b, paket 0.2.0)
 
 | Modul | Status | Catatan |
 | --- | --- | --- |
@@ -110,11 +110,11 @@ Dua analyzer ini hanya memerlukan satu file draf. Tidak ada akses `./refs/` dan 
 ## Prinsip Desain
 
 1. **Kontrak data terpusat (`models/schemas.py`):** seluruh komunikasi antar-layer memakai model Pydantic v2.
-2. **Privasi local-first:** naskah diproses di komputer lokal. Tidak ada telemetri. Koneksi internet hanya dipakai bila pengguna mengaktifkan `--online`, dan yang dikirim hanya metadata daftar pustaka (DOI/judul/penulis/tahun), bukan isi naskah.
+2. **Privasi local-first:** naskah diproses di komputer lokal. Tidak ada telemetri. Koneksi internet hanya dipakai bila pengguna mengaktifkan `--online`, dan yang dikirim hanya metadata daftar pustaka (DOI/judul/penulis/tahun untuk verifikasi; DOI/OpenAlex ID untuk abstrak), bukan isi naskah. Email (`NASKAH_LINT_MAILTO`) dan kunci OpenAlex (`OPENALEX_API_KEY`) opsional dari env; kunci tidak pernah ditulis ke log, laporan, cache, atau pesan error.
 3. **Dependensi permisif:** MIT, tanpa AGPL (tidak memakai PyMuPDF/`fitz`). Parser Markdown memakai pustaka standar saja. Audit draf mandiri hanya memakai `rapidfuzz` dan pustaka standar.
-4. **Temuan sebagai petunjuk, bukan tuduhan:** analyzer heuristik (`GROUND-001`, `SIM-001`) memakai severity `INFO` secara bawaan dan pesan yang menyebut kapan temuan boleh diabaikan.
+4. **Temuan sebagai petunjuk, bukan tuduhan:** analyzer heuristik (`GROUND-001`, `GROUND-002`, `SIM-001`) memakai severity `INFO` secara bawaan (`GROUND-002` selalu `INFO` di v0.2b) dan pesan yang menyebut kapan temuan boleh diabaikan.
 
 ## Rencana berikutnya
 
-- **v0.2b:** abstrak/`topics` OpenAlex untuk `GROUND-002` (opt-in `--online`), `schema_meta` dan tabel `work_abstracts` di `cache.py`, dengan *language guardrail*. Tabel `source_docs`/`source_chunks` (indeks `./refs/`) ditunda ke v0.3.
-- **v0.3:** indeks PDF `./refs/` dengan SQLite FTS5 (dan *fallback*), `source_grounding`, `similarity` terhadap PDF, `claim_auditor`.
+- **v0.2b (selesai, paket 0.2.0):** abstrak/`topics` OpenAlex (fallback Crossref) untuk `GROUND-002` (opt-in `checks.abstract_grounding`; jaringan hanya dengan `--online`), `schema_meta` dan tabel `work_abstracts` di `cache.py`, *language guardrail*, semua temuan `INFO`.
+- **v0.3:** indeks PDF `./refs/` dengan SQLite FTS5 (dan *fallback*) beserta tabel `source_docs`/`source_chunks`, `source_grounding`, `similarity` terhadap PDF, `claim_auditor`, dan kalibrasi lanjutan `GROUND-002`.

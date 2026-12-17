@@ -1,4 +1,4 @@
-﻿"""Pydantic v2 schemas defining the 4-layer pipeline data contracts."""
+"""Pydantic v2 schemas defining the 4-layer pipeline data contracts."""
 
 from __future__ import annotations
 
@@ -184,7 +184,7 @@ class AuditReport(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    tool_version: str = "0.1.0"
+    tool_version: str = "0.2.0"
     document_path: Path
     profile: str = "skripsi"
     generated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
