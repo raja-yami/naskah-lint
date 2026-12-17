@@ -35,6 +35,14 @@ patterns:
     pattern: '\b\d+(?:\.\d+)?\s+(?:thousand|million|billion|trillion)\b'
     description: Large quantity.
     suggestion: Cite the source of this figure.
+  - id: GRD-EN-NUMIGN-001
+    kind: numeric_ignore
+    pattern: '\b(?:significance|confidence|tolerance)\s+level(?:\s+of)?\s+(?:\(?alpha\)?\s*[=:]?\s*)?\d+(?:\.\d+)?\s*(?:%|percent\b)|\balpha\s*=\s*\d+(?:\.\d+)?\s*(?:%|percent\b)|\b\d+(?:\.\d+)?\s*(?:%|percent)\s+(?:confidence|significance)\b'
+    description: Statistical test parameter ("5% significance level", "95% confidence"), not a sourced claim.
+  - id: GRD-EN-NUMIGN-002
+    kind: numeric_ignore
+    pattern: '\b\d{1,3}(?:\.\d+)?\s*%\s+(?:\w+\s+)?(?:flour|starch|sugar|salt|extract|solution|ethanol|milk|oil|powder|paste|soy|rice|corn|cassava|water|acid)\b|\b(?:treatment|formulation|substitution|addition|variation|composition)\s+(?:\w+\s+){0,3}?\d{1,3}(?:\.\d+)?\s*%'
+    description: Treatment or composition name ("100% wheat flour", "substitution of 20%").
   - id: GRD-EN-SELF-001
     kind: self_reference
     pattern: '\b(?:this|our|the\s+present|the\s+current)\s+(?:study|research|experiment|analysis|paper)\b'

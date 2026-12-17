@@ -32,6 +32,26 @@ DEFAULT_MIN_WORDS = 12
 DEFAULT_MAX_ISSUES = 25
 
 _EXEMPTION_KINDS = frozenset({"self_reference", "cross_reference", "legal_reference"})
+# Teks rumus PDF yang korup ("P%[$*"#2^...") penuh simbol dan nyaris tanpa huruf.
+_NOISE_SYMBOLS = re.compile(r"[^\w\s.,;:!?()\x27\"\u2019\u201c\u201d/\-\u2013]", re.UNICODE)
+_MIN_NOISE_SYMBOLS = 4
+_MAX_NOISE_PER_LETTER = 0.4
+
+
+def _is_corrupt_formula(sentence: str) -> bool:
+    """True if the sentence is mostly symbols (garbled formula text), not prose."""
+    symbols = len(_NOISE_SYMBOLS.findall(sentence))
+    letters = sum(1 for ch in sentence if ch.isalpha())
+    return symbols >= _MIN_NOISE_SYMBOLS and symbols / max(letters, 1) >= _MAX_NOISE_PER_LETTER
+
+
+def _family(pattern_id: str) -> str:
+    """Language-neutral pattern id: GRD-ID-NUM-001 and GRD-EN-NUM-001 -> GRD-NUM-001."""
+    return re.sub(r"-(?:ID|EN)-", "-", pattern_id)
+
+
+def _overlaps(span: tuple[int, int], others: list[tuple[int, int]]) -> bool:
+    return any(span[0] < end and start < span[1] for start, end in others)
 
 
 @dataclass
@@ -73,6 +93,7 @@ class InternalGroundingAnalyzer:
         self.patterns = patterns
         self._study = self._compile("external_study")
         self._numeric = self._compile("numeric_claim")
+        self._numeric_ignore = [rx for _p, rx in self._compile("numeric_ignore")]
         self._exempt = [
             (p, re.compile(p.pattern, re.IGNORECASE | re.UNICODE))
             for p in patterns
@@ -151,7 +172,7 @@ class InternalGroundingAnalyzer:
 
     def _scan(self, paragraph: Paragraph, numeric_exempt: bool) -> _Candidate:
         candidate = _Candidate(paragraph)
-        sentences = split_sentences(paragraph.text)
+        sentences = [s for s in split_sentences(paragraph.text) if not _is_corrupt_formula(s)]
         sentence_exempt = [self._exempt_hits(s) for s in sentences]
         paragraph_self_or_xref = any(
             kind in {"self_reference", "cross_reference"}
@@ -162,7 +183,8 @@ class InternalGroundingAnalyzer:
             if not kinds:
                 candidate.study.extend(self._hits(self._study, sentence))
             if not numeric_exempt and not paragraph_self_or_xref and "legal_reference" not in kinds:
-                candidate.numeric.extend(self._hits(self._numeric, sentence))
+                ignored = [m.span() for rx in self._numeric_ignore for m in rx.finditer(sentence)]
+                candidate.numeric.extend(self._hits(self._numeric, sentence, ignored))
         return candidate
 
     def _exempt_hits(self, sentence: str) -> set[str]:
@@ -170,13 +192,30 @@ class InternalGroundingAnalyzer:
 
     @staticmethod
     def _hits(
-        compiled: list[tuple[GroundingPattern, re.Pattern[str]]], sentence: str
+        compiled: list[tuple[GroundingPattern, re.Pattern[str]]],
+        sentence: str,
+        ignored: list[tuple[int, int]] | None = None,
     ) -> list[_Hit]:
+        """One hit per pattern; the ID/EN twin of a pattern on the same text counts once.
+
+        Pola kembar bahasa (GRD-ID-NUM-001 dan GRD-EN-NUM-001 pada "45%" saat bahasa
+        "auto") dilebur menjadi satu pemicu. Pola berbeda yang tumpang tindih (mis. dua
+        pola studi) tetap dihitung terpisah. Potongan di dalam span `numeric_ignore`
+        (taraf signifikansi, nama perlakuan) dilewati.
+        """
         hits: list[_Hit] = []
+        taken: list[tuple[tuple[int, int], str]] = []
         for pattern, rx in compiled:
-            match = rx.search(sentence)
-            if match:
+            family = _family(pattern.id)
+            for match in rx.finditer(sentence):
+                span = match.span()
+                if _overlaps(span, [s for s, f in taken if f == family]):
+                    continue
+                if _overlaps(span, ignored or []):
+                    continue
                 hits.append(_Hit(pattern, match.group(0)[:60], sentence))
+                taken.append((span, family))
+                break
         return hits
 
     def _to_issue(self, document: Document, candidate: _Candidate, is_pdf: bool) -> Issue:

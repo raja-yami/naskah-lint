@@ -51,6 +51,15 @@ patterns:
     description: Jumlah populasi/kasus.
     suggestion: Kutip sumber jumlah tersebut (misalnya publikasi BPS atau laporan resmi).
 
+  # ---- Pengecualian: angka yang bukan klaim (parameter uji dan nama perlakuan) ----------
+  - id: GRD-ID-NUMIGN-001
+    kind: numeric_ignore
+    pattern: '\b(?:taraf|tingkat|level)\s+(?:(?:signifikansi|kepercayaan|nyata|kesalahan|toleransi)\s+)?(?:\(?[αa]\)?\s*[=:]?\s*)?\d+(?:[.,]\d+)?\s*(?:%|persen\b)|\b[αa]\s*=\s*\d+(?:[.,]\d+)?\s*(?:%|persen\b)'
+    description: Parameter uji statistik ("taraf signifikansi 5%", "tingkat kepercayaan 95%"), bukan klaim dari sumber lain.
+  - id: GRD-ID-NUMIGN-002
+    kind: numeric_ignore
+    pattern: '\b\d{1,3}(?:[.,]\d+)?\s*%\s+(?:tepung|terigu|mocaf|pati|gula|garam|ekstrak|larutan|etanol|susu|minyak|bubuk|pasta|kedelai|beras|jagung|singkong|ubi|kopi|teh|air|asam|natrium)\b|\b(?:perlakuan|formulasi|substitusi|penambahan|variasi|komposisi)\s+(?:\w+\s+){0,3}?\d{1,3}(?:[.,]\d+)?\s*%'
+    description: Nama perlakuan atau komposisi percobaan ("100% tepung terigu", "substitusi 20%").
   # ---- Pengecualian: rujukan diri (data/penelitian sendiri) -----------------------------
   - id: GRD-ID-SELF-001
     kind: self_reference

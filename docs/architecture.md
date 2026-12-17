@@ -84,6 +84,8 @@ Dua analyzer ini hanya memerlukan satu file draf. Tidak ada akses `./refs/` dan 
 1. Lewati heading, kutipan blok, daftar pustaka, paragraf pendek (`grounding_min_words`, default 12), dan paragraf yang memiliki sitasi in-text formal atau penanda catatan kaki.
 2. Lewati paragraf di bagian yang dikecualikan profil (`grounding_exempt_sections`). Pencocokan memakai rantai judul dari bab induk sehingga subbab mewarisi pengecualian. `grounding_exempt_numeric_sections` hanya membebaskan pemicu angka.
 3. Cari pemicu `external_study` dan `numeric_claim` per kalimat. Rujukan diri, rujukan silang, dan rujukan hukum pada kalimat yang sama membatalkan pemicu studi. Pemicu angka dibatalkan bila paragraf memuat rujukan diri atau silang (data sendiri, "Tabel 2"), atau kalimatnya memuat rujukan hukum.
+   - Pemicu kembar bahasa (`GRD-ID-NUM-001` dan `GRD-EN-NUM-001` pada teks yang sama) dilebur menjadi satu pemicu. Angka yang cocok dengan pola `numeric_ignore` (taraf signifikansi, nama perlakuan) tidak dihitung.
+   - Kalimat berisi derau simbol (>= 4 simbol dan simbol/huruf >= 0,4, khas teks rumus PDF yang korup) dilewati seluruhnya.
 4. Severity `INFO`. `WARNING` hanya bila sinyal studi dan angka muncul bersamaan pada dokumen non-PDF.
 5. Bila naskah tidak memiliki sitasi in-text dan tidak ada penanda catatan kaki, hanya satu catatan `INFO` tingkat dokumen yang dikeluarkan (bukan per paragraf). Catatan itu menyebut dua kemungkinan: belum ada sitasi, atau gaya sitasi belum dikenali.
 6. Jumlah temuan dibatasi `internal_max_issues` (default 25); sisanya dirangkum di `notes` laporan.

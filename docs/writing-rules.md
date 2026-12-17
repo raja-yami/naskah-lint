@@ -49,10 +49,12 @@ patterns:
 | `cross_reference` | Pengecualian: rujukan ke Gambar/Tabel/Bab/Persamaan di naskah sendiri. | Tidak perlu |
 | `legal_reference` | Pengecualian: Pasal, nomor undang-undang, nomor putusan. | Tidak perlu |
 | `similarity_ignore` | Frasa baku/hipotesis paralel yang dibuang sebelum `SIM-001` membandingkan paragraf. | Tidak perlu |
+| `numeric_ignore` | Pengecualian tingkat potongan: angka yang cocok dengan pola ini tidak dihitung sebagai `numeric_claim` (taraf signifikansi "5%", nama perlakuan "100% tepung terigu"). Paragraf lain tetap diperiksa. | Tidak perlu |
 
 Ketentuan:
 
 - `pattern` adalah regex Python, tidak peka huruf besar/kecil, dan dievaluasi per kalimat. Regex diuji saat dimuat; regex rusak, `kind` tak dikenal, kunci tak dikenal, `id` ganda, dan pemicu tanpa `suggestion` ditolak.
+- Pola kembar bahasa diberi id yang hanya berbeda di segmen bahasa (`GRD-ID-NUM-001` dan `GRD-EN-NUM-001`). Bila keduanya mengenali potongan teks yang sama (mode `auto`), temuan dilebur menjadi satu pemicu.
 - Gunakan tanda kutip tunggal untuk regex di YAML agar `\b` dan `\s` tidak ditafsirkan sebagai escape.
 - Pola `external_study`/`numeric_claim` sebaiknya spesifik. Pola yang terlalu longgar akan memperbanyak temuan palsu pada bagian hasil dan data sendiri.
 - Pengecualian bagian naskah diatur di profil, bukan di file pola: `grounding_exempt_sections`, `grounding_exempt_numeric_sections` (hanya pemicu angka), dan `duplication_exempt_sections`. Isinya regex judul bagian (tidak peka huruf besar/kecil) dan berlaku juga untuk subbab di bawahnya. Ambang ada di `thresholds` (lihat [architecture.md](architecture.md)).

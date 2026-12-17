@@ -305,3 +305,84 @@ def test_all_profiles_declare_v02a_checks_and_stub_flags_off(rules_dir: Path) ->
         assert profile.checks["source_grounding"] is False
         assert profile.checks["similarity"] is False
         assert profile.grounding_rule_files
+
+
+# ---- v0.2a.1 Tahap 2 / Langkah 4: pemicu ganda, parameter uji, nama perlakuan, rumus korup ---
+
+CORRUPT = (
+    'P%[$*"#2^ Q%{}|~ 45% R%[$*# S^~@& 12% T%<>|{ U%[$*" V#2^~ W%{}| X@&_ Y%[$*# 30% Z%.'
+)
+
+
+def test_percentage_matched_by_id_and_en_patterns_counts_once_in_auto_mode(
+    rules_dir: Path,
+) -> None:
+    percent = (
+        "Pengguna layanan tersebut tumbuh pesat sehingga mencapai 45% dari seluruh populasi "
+        "remaja di kota besar pada tahun terakhir."
+    )
+    source = f"# Pendahuluan\n\n{CITED}{percent}\n{BIB}"
+    auto = ground(analyze(source, rules_dir, language="auto"))
+    assert len(auto) == 1
+    triggers = auto[0].evidence["triggers"]
+    assert triggers.count("GRD-ID-NUM-001") == 1
+    assert "GRD-EN-NUM-001" not in triggers  # kembaran EN dilebur ke pemicu ID yang sama
+    only_id = ground(analyze(source, rules_dir, language="id"))
+    assert only_id[0].evidence["triggers"] == triggers
+
+
+def test_distinct_study_patterns_are_not_merged(rules_dir: Path) -> None:
+    source = f"# Pendahuluan\n\n{CITED}{STUDY_NUM}\n{BIB}"
+    triggers = ground(analyze(source, rules_dir))[0].evidence["triggers"]
+    assert {"GRD-ID-STUDY-001", "GRD-ID-STUDY-002", "GRD-ID-NUM-001"} <= set(triggers)
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "Analisis varians dilakukan pada taraf signifikansi 5% untuk seluruh perlakuan yang diuji.",
+        "Seluruh uji lanjut memakai tingkat kepercayaan 95% pada semua kelompok perlakuan yang ada.",
+        "Perbedaan dianggap nyata bila nilai p lebih kecil dari taraf nyata 5 persen pada uji ini.",
+        "Roti kontrol dibuat dari 100% tepung terigu tanpa tambahan bahan lain apa pun di dalamnya.",
+        "Formulasi roti dengan substitusi 20% pati singkong dibandingkan dengan roti kontrol saja.",
+    ],
+)
+def test_significance_level_and_treatment_names_are_not_numeric_claims(
+    sentence: str, rules_dir: Path
+) -> None:
+    source = f"# Pendahuluan\n\n{CITED}{sentence}\n{BIB}"
+    assert ground(analyze(source, rules_dir)) == []
+
+
+def test_real_percentage_next_to_significance_level_is_still_flagged(rules_dir: Path) -> None:
+    sentence = (
+        "Uji dilakukan pada taraf signifikansi 5% sedangkan pengguna layanan tersebut tumbuh "
+        "hingga 45 persen dari seluruh populasi remaja di kota besar."
+    )
+    found = ground(analyze(f"# Pendahuluan\n\n{CITED}{sentence}\n{BIB}", rules_dir))
+    assert len(found) == 1
+    assert found[0].evidence["matches"] == ["45 persen"]
+
+
+def test_other_percentage_with_treatment_word_nearby_is_not_overexempted(rules_dir: Path) -> None:
+    sentence = (
+        "Pengguna layanan tersebut tumbuh pesat sehingga 45 persen dari seluruh populasi "
+        "remaja di kota besar memakainya pada tahun terakhir."
+    )
+    assert len(ground(analyze(f"# Pendahuluan\n\n{CITED}{sentence}\n{BIB}", rules_dir))) == 1
+
+
+def test_corrupt_pdf_formula_text_is_skipped(rules_dir: Path) -> None:
+    source = f"# Pendahuluan\n\n{CITED}{CORRUPT}\n{BIB}"
+    assert ground(analyze(source, rules_dir)) == []
+
+
+def test_symbols_in_ordinary_prose_do_not_trigger_corrupt_filter(rules_dir: Path) -> None:
+    prose = (
+        "Pengguna layanan tersebut (n = 20) tumbuh pesat sehingga mencapai 45% dari seluruh "
+        "populasi remaja di kota besar [lihat Gambar 2] pada tahun terakhir."
+    )
+    found = ground(analyze(f"# Pendahuluan\n\n{CITED}{prose}\n{BIB}", rules_dir))
+    assert found == []  # dibatalkan rujukan diri/silang, bukan oleh filter derau
+    plain = NUM_ONLY.replace("persen", "%")
+    assert len(ground(analyze(f"# Pendahuluan\n\n{CITED}{plain}\n{BIB}", rules_dir))) == 1

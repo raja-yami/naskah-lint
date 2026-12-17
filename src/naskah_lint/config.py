@@ -116,6 +116,7 @@ GroundingKind = Literal[
     "cross_reference",
     "legal_reference",
     "similarity_ignore",
+    "numeric_ignore",
 ]
 _TRIGGER_KINDS = frozenset({"external_study", "numeric_claim"})
 
