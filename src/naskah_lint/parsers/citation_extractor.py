@@ -81,11 +81,45 @@ _ET_AL = re.compile(r"\s+(?:dkk\.?|et\s+al\.?)\s*$", re.IGNORECASE)
 _DOI = re.compile(r"\b(10\.\d{4,9}/[^\s\"<>]+)", re.IGNORECASE)
 _IEEE_LEAD = re.compile(r"^\s*\[(\d{1,4})\]\s*")
 _NUM_LEAD = re.compile(r"^\s*(\d{1,3})[.)]\s+")
-_YEAR_PAREN = re.compile(rf"\(\s*({_YEAR}[a-z]?|n\.d\.|t\.t\.)\s*\)")
+# Tahun dalam kurung, dengan tanggal web opsional: "(2026)", "(2026, 4 Juni)", "(2026, June 4)".
+_YEAR_PAREN = re.compile(rf"\(\s*({_YEAR}[a-z]?|n\.d\.|t\.t\.)(?:\s*,\s*[^()]{{1,30}})?\s*\)")
 _YEAR_DOT = re.compile(rf"[\s.,]({_YEAR}[a-z]?)[.,]\s")
 _DITTO_DASH = re.compile(r"^\s*(?:[-–—]{3,}|_{3,})\s*")
-_SURNAME_INITIALS = re.compile(
-    rf"({_PARTICLE_RE}{_NAME}(?:\s{_NAME})*),\s*(?:[A-ZÀ-Þ]\.(?:\s*-?\s*)?)+"
+_ORG_SUFFIXES = "RI|PT|CV|UN|EU|UK|US|ID"  # bukan inisial orang
+# Bentuk penulis di pustaka: "Sari, D." | "Youd T.L." | "Garrett JJ" (gaya IPB) | mononim
+# "Sugandi, & Alexander, E." (nama tunggal sebelum penghubung).
+_AUTHOR_FORM = re.compile(
+    rf"(?P<s>{_PARTICLE_RE}{_NAME}(?:\s{_NAME})*)"
+    rf"(?:,\s*(?:[A-ZÀ-Þ]\.(?:\s*-?\s*)?)+"
+    rf"|\s+(?:[A-ZÀ-Þ]\.){{1,4}}"
+    rf"|(?=\s*,\s*(?:&|dan|and)\s))"
+    # Gaya IPB: satu kata nama + 1-2 huruf kapital tanpa titik ("Ardiansyah HI", "Marpaung H"),
+    # hanya di awal blok atau setelah pemisah penulis. Singkatan 3 huruf (UGM) dan akhiran
+    # organisasi (RI, PT) tidak dibaca sebagai inisial.
+    rf"|(?:^\s*|(?<=,\s)|(?<=;\s)|(?<=&\s)|(?<=\sdan\s)|(?<=\sand\s))"
+    rf"(?P<c>{_NAME})\s+(?!(?:{_ORG_SUFFIXES})(?!\w))[A-ZÀ-Þ]{{1,2}}(?!\w)"
+    rf"(?=\s*[.,&]|\s*$|\s+(?:dan|and)\b)"
+)
+_NO_FIRST_AUTHOR = re.compile(r"\s*[,;&]")  # entri terpotong: ", J.L., & Mc. Clusky, ..."
+_BRACKET_ABBR = re.compile(r"^\[([^\]]{2,20})\]\s*(.*)$")  # "[BPS] Badan Pusat Statistik"
+_PAREN_ABBR = re.compile(r"^(.*?)\s*\(([A-Z]{2,10})\)$")  # "Nama Lengkap (FAO)"
+_ACRONYM_FIRST = re.compile(r"^([A-Z]{2,10})\s*\((.{4,80})\)$")  # "JRA (Japan Rail Association)"
+_YEAR_SEG = re.compile(rf"^({_YEAR}[a-z]?)\.?$")
+_INITIAL_TOKEN = re.compile(r"(?:[A-ZÀ-Þ]\.?){1,4}")
+_CONNECTOR_SEG = re.compile(r"^(?:dan|and|&)\s+(.+)$", re.IGNORECASE)
+_NAME_CONTINUATION = re.compile(
+    r"^(?:(?:[A-ZÀ-Þ]\.?){1,4}|\S+\s+[A-ZÀ-Þ]\.?|(?:dan|and|&)\s+.+|dkk\.?|et\s+al\.?)$"
+)
+_REGULATION = re.compile(
+    r"^\s*(?:undang[\s-]*undang(?:\s+dasar)?|uud|uu|peraturan\s+\w+|keputusan\s+\w+|"
+    r"instruksi\s+\w+|perpres|permen\w*|perda|pp)\b.*\b(?:nomor|no\.?\s*\d|dasar)",
+    re.IGNORECASE,
+)
+_BIB_SUBHEADING = re.compile(
+    r"^\s*(?:literatur|buku|jurnal|artikel(?:\s+jurnal)?|peraturan(?:\s+perundang[\s-]*undangan)?|"
+    r"perundang[\s-]*undangan|undang[\s-]*undang|internet|website|sumber\s+internet|"
+    r"sumber\s+lain|dokumen|lain[\s-]*lain)\s*:?\s*$",
+    re.IGNORECASE,
 )
 _QUOTED_TITLE = re.compile(r"[\"\u201c](.+?)[,.]?[\"\u201d]")
 
@@ -127,6 +161,16 @@ def find_bibliography_indices(
         if not p.is_heading:
             entries.add(p.index)
     return marker.index, entries
+
+
+def is_regulation_entry(text: str) -> bool:
+    """Return True for a bibliography line that is a statute/regulation (UU, PP, Permen...)."""
+    return bool(_REGULATION.match(normalize_ws(text)[:300]))
+
+
+def _continues_name(segment: str) -> bool:
+    """True if a comma segment continues an author block (initials, 'dan X', 'dkk')."""
+    return bool(segment) and bool(_NAME_CONTINUATION.match(segment))
 
 
 def make_key(surname_phrase: str, year: str) -> str | None:
@@ -351,43 +395,61 @@ class CitationExtractor:
             is_ditto = True
             working = " " + raw[ditto_match.end() :]
 
+        authors: list[str] = []
+        first_phrase = ""
+        alias_phrases: list[str] = []
+        title: str | None = None
+        resolved = False
+
         paren = _YEAR_PAREN.search(working[:250])
         if paren:
             year_str = paren.group(1)
             prefix, after = working[: paren.start()], working[paren.end() :]
         else:
-            dotted = _YEAR_DOT.search(working[:250])
-            if dotted:
-                year_str = dotted.group(1)
-                prefix, after = working[: dotted.start()], working[dotted.end() :]
+            comma = self._parse_comma_style(working)
+            if comma is not None:
+                year_str, authors, alias_phrases, title = comma
+                first_phrase = authors[0] if authors else ""
+                resolved = True
+            else:
+                dotted = _YEAR_DOT.search(working[:250])
+                if dotted:
+                    year_str = dotted.group(1)
+                    prefix, after = working[: dotted.start()], working[dotted.end() :]
 
-        authors: list[str] = []
-        first_phrase = ""
-        if is_ditto and year_str:
+        if resolved:
+            if is_ditto:
+                authors = list(fallback_authors or [])
+                first_phrase = authors[0] if authors else ""
+                alias_phrases = []
+        elif is_ditto and year_str:
             if fallback_authors:
                 authors = list(fallback_authors)
                 first_phrase = authors[0]
-        elif year_str and prefix and len(prefix) <= 250:
-            authors = [m.group(1).strip() for m in _SURNAME_INITIALS.finditer(prefix)]
+        elif year_str and prefix and len(prefix) <= 250 and not _NO_FIRST_AUTHOR.match(prefix):
+            authors = [
+                (m.group("s") or m.group("c")).strip() for m in _AUTHOR_FORM.finditer(prefix)
+            ]
             if authors:
                 first_phrase = authors[0]
             else:
-                organisation = prefix.strip(" .,&")
-                if organisation:
-                    split_org = [
-                        seg.strip(" .,&")
-                        for seg in re.split(r"\s+(?:dan|and)\s+|\s*&\s*", organisation)
-                        if seg.strip(" .,&")
-                    ]
-                    authors = split_org or [organisation]
-                    first_phrase = authors[0]
+                authors, alias_phrases = self._organisation_authors(prefix)
+                first_phrase = authors[0] if authors else ""
 
         key = make_key(first_phrase, year_str) if first_phrase and year_str else None
-        title = self._guess_title(after) if year_str else None
+        alias_keys: list[str] = []
+        if key and year_str:
+            for phrase in alias_phrases:
+                alias = make_key(phrase, year_str)
+                if alias and alias != key and alias not in alias_keys:
+                    alias_keys.append(alias)
+        if title is None and year_str and not resolved:
+            title = self._guess_title(after)
         year_int = int(year_str[:4]) if year_str and year_str[:4].isdigit() else None
         return Citation(
             raw_text=raw,
             citation_key=key,
+            alias_keys=alias_keys,
             authors=authors,
             year=year_int,
             title=title,
@@ -395,6 +457,100 @@ class CitationExtractor:
             is_bibliography_entry=True,
         )
 
+    @staticmethod
+    def _organisation_authors(prefix: str) -> tuple[list[str], list[str]]:
+        """Return (authors, alias_phrases) for an organisation-style author block.
+
+        Singkatan hanya diambil bila tertulis eksplisit: ``[BPS] Badan Pusat Statistik``,
+        ``Nama Lengkap (SINGKATAN)`` atau ``SINGKATAN (Nama Lengkap)``. Tidak ada tebakan.
+        """
+        organisation = prefix.strip(" .,&")
+        aliases: list[str] = []
+        bracket = _BRACKET_ABBR.match(organisation)
+        if bracket:
+            organisation = bracket.group(2).strip(" .,&") or bracket.group(1)
+            if bracket.group(2).strip(" .,&"):
+                aliases.append(bracket.group(1))
+        paren_abbr = _PAREN_ABBR.match(organisation)
+        acronym_first = _ACRONYM_FIRST.match(organisation)
+        if paren_abbr:
+            organisation = paren_abbr.group(1).strip(" .,&")
+            aliases.append(paren_abbr.group(2))
+        elif acronym_first:
+            organisation = acronym_first.group(1)
+            aliases.append(acronym_first.group(2))
+        if not organisation:
+            return [], []
+        parts = [
+            seg.strip(" .,&")
+            for seg in re.split(r"\s+(?:dan|and)\s+|\s*&\s*", organisation)
+            if seg.strip(" .,&")
+        ]
+        return parts or [organisation], aliases
+
+    @staticmethod
+    def _person_surname_phrase(segment: str) -> str:
+        """Drop trailing initials ("Youd T.L." -> "Youd", "Garrett JJ" -> "Garrett")."""
+        phrase = segment.strip(" .,;")
+        if re.fullmatch(r"[A-Z][a-z]{3,}[A-Z][a-z]{3,}", phrase) and not phrase.startswith(
+            ("Mc", "Mac")
+        ):
+            phrase = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", phrase)  # "KrisnaHarahap"
+        tokens = phrase.split()
+        while len(tokens) > 1:
+            token = tokens[-1]
+            dotted_or_single = bool(_INITIAL_TOKEN.fullmatch(token)) and (
+                "." in token or len(token) == 1
+            )
+            caps_initials = len(tokens) == 2 and bool(re.fullmatch(r"[A-ZÀ-Þ]{2,3}", token))
+            if not (dotted_or_single or caps_initials):
+                break
+            tokens.pop()
+        return " ".join(tokens)
+
+    def _parse_comma_style(
+        self, working: str
+    ) -> tuple[str, list[str], list[str], str | None] | None:
+        """Parse "Penulis, [Inisial,] Tahun, Judul..." and "Penulis, Judul, Penerbit, Kota, Tahun".
+
+        The year is the first comma segment that is exactly a year. The first author is
+        always the first segment (never a later co-author). Returns
+        (year, authors, alias_phrases, title) or None if the entry is not in this style.
+        """
+        segs = [s.strip() for s in working.split(",")]
+        year_idx = next((i for i, s in enumerate(segs) if i > 0 and _YEAR_SEG.match(s)), None)
+        if year_idx is None:
+            return None
+        year_match = _YEAR_SEG.match(segs[year_idx])
+        assert year_match is not None
+        year = year_match.group(1)
+        first = segs[0]
+        if first and (len(first.split()) > 8 or re.search(r"\d", first)):
+            return None
+        end = 1
+        while end < year_idx and _continues_name(segs[end]):
+            end += 1
+        authors: list[str] = []
+        aliases: list[str] = []
+        if first and (first[0].isupper() or first[0] == "["):
+            if first.startswith("[") or "(" in first:
+                authors, aliases = self._organisation_authors(first)
+            else:
+                for part in re.split(r"\s+(?:dan|and)\s+|\s*&\s*", first):
+                    phrase = self._person_surname_phrase(part)
+                    if phrase:
+                        authors.append(phrase)
+            for seg in segs[1:end]:
+                connector = _CONNECTOR_SEG.match(seg)
+                if connector:
+                    other = self._person_surname_phrase(connector.group(1))
+                    if other:
+                        authors.append(other)
+        elif first:
+            return None  # bukan pola penulis ("...", huruf kecil): biarkan jalur lain
+        title_seg = segs[year_idx + 1] if year_idx == end else segs[end]
+        title = title_seg.strip(' .,*_"\u201c\u201d') or None
+        return year, authors, aliases, title
     @staticmethod
     def _guess_title(after_year: str) -> str | None:
         text = after_year.lstrip(" .,)")
@@ -414,9 +570,12 @@ class CitationExtractor:
             paragraph = document.paragraphs[index]
             if paragraph.is_heading or not paragraph.text.strip():
                 continue
+            if _BIB_SUBHEADING.match(normalize_ws(paragraph.text)):
+                last_authors = []  # sub-judul ("Literatur:", "Peraturan Perundang-Undangan")
+                continue
             entry = self.parse_reference(paragraph.text, fallback_authors=last_authors)
-            if entry.authors:
-                last_authors = list(entry.authors)
+            if entry.authors and entry.citation_key:
+                last_authors = list(entry.authors)  # hanya penulis sah yang boleh di-ditto
             entry.location = SourceLocation(
                 section=paragraph.section,
                 paragraph_index=paragraph.index,

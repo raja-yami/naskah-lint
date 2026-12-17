@@ -63,7 +63,10 @@ Naskah (.md / .docx / .pdf) + rules/*.yaml    (.tex dan ./refs/*.pdf: roadmap)
   - `footnote_paragraphs`: indeks paragraf yang memuat penanda catatan kaki/akhir (hanya penanda, bukan isinya).
   - `footnote_detection`: `"reliable"` (Markdown, `.docx`) atau `"unavailable"` (PDF dan format tak dikenal). Bila `"unavailable"`, analisis klaim bersikap lebih konservatif.
 - Bagian daftar pustaka dikenali dari heading `Daftar Pustaka` / `Referensi` / `References` / `Bibliography` (atau baris pendek berjudul sama bila file tidak memakai style heading). Bagian ini dikecualikan dari pemeriksaan prosa dan sitasi in-text.
-- Kunci pencocokan sitasi: nama belakang penulis pertama + tahun (`sari2020`) atau nomor untuk IEEE (`3`).
+- Kunci pencocokan sitasi: nama belakang penulis pertama + tahun (`sari2020`) atau nomor untuk IEEE (`3`). Tahun `n.d.` dan `t.t.` memakai kunci yang sama (`rrind`). Sitasi multi-tahun (`Hansen 2018a,b`) menghasilkan satu `Citation` per tahun.
+- Pustaka dibaca dengan urutan: tahun dalam kurung (termasuk tanggal web, `(2026, 4 Juni)`), lalu pola koma (`Penulis, [Inisial,] Tahun, Judul` dan `Penulis, Judul, Penerbit, Kota, Tahun`), lalu tahun bertitik (`Nama. 2017.`). Kunci selalu dari penulis pertama (gaya IPB `Garrett JJ.` dan `Youd T.L., dan Idriss` ikut aturan ini). Entri yang kehilangan penulis pertama (terpotong) tidak berkunci dan tidak pernah meminjam kunci entri lain; penanda ditto (`-----`) hanya mewarisi penulis dari entri sebelumnya yang berkunci.
+- `Citation.alias_keys` berisi kunci alternatif dari singkatan yang **tertulis eksplisit** di entri pustaka (`[BPS] Badan Pusat Statistik`, `Nama Lengkap (FAO)`, `JRA (Japan Rail Association)`). `CitationSyncAnalyzer` mencocokkan sitasi terhadap kunci utama maupun alias (tahun harus sama), sehingga `CITE-001`/`CITE-002` memakainya. Singkatan tidak ditebak dari huruf awal kata.
+- Sub-judul daftar pustaka (`Literatur:`, `Peraturan Perundang-Undangan`) tidak dihitung sebagai entri. Entri regulasi (UU/PP/Permen) tanpa penulis-tahun tidak memicu `CITE-005`.
 
 ## Cara aturan YAML dibaca
 

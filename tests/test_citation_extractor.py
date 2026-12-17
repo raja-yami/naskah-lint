@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
+from naskah_lint.models.schemas import Document, DocumentFormat, Paragraph
 from naskah_lint.parsers.citation_extractor import (
     CitationExtractor,
     is_bibliography_title,
+    is_regulation_entry,
     make_key,
 )
 
@@ -193,3 +197,150 @@ def test_place_guard_does_not_swallow_ordinary_narrative() -> None:
 def test_n_d_and_t_t_share_one_year_key_in_text() -> None:
     assert keys("(RRI, n.d.)") == ["rrind"]
     assert keys("(RRI, t.t.)") == ["rrind"]
+
+
+# ---- v0.2a.1 Tahap 2 / Langkah 1b: kalibrasi entri pustaka --------------------------------
+
+
+def bib_key(entry: str) -> str | None:
+    return EX.parse_reference(entry).citation_key
+
+
+@pytest.mark.parametrize(
+    ("entry", "key"),
+    [
+        ("Ardiansyah HI. 2017. Judul Skripsi [skripsi]. Bogor (ID): IPB.", "ardiansyah2017"),
+        ("Garrett JJ. 2012. The Elements of User Experience. Berkeley (US): New Riders.", "garrett2012"),
+        ("Wong J. 2010. Internet Marketing. Jakarta (ID): Elex.", "wong2010"),
+        ("Marpaung H, Herman B. 2002. Pengantar Pariwisata. Bandung (ID): Alfabeta.", "marpaung2002"),
+        ("Kemenkes RI. 2020. Pedoman Gizi. Jakarta (ID): Kemenkes.", "ri2020"),
+        ("Youd T.L., dan Idriss, I.M, 2001, Liquefaction Resistance of Soils, Penerbit, Kota.", "youd2001"),
+        ("Das, B.M, and Ramana, G.V., 2010, Principles of Soil Dynamics, Cengage, Boston.", "das2010"),
+    ],
+)
+def test_initials_styles_key_comes_from_first_author(entry: str, key: str) -> None:
+    assert bib_key(entry) == key
+
+
+def test_first_author_is_listed_first_for_youd_idriss() -> None:
+    parsed = EX.parse_reference("Youd T.L., dan Idriss, I.M, 2001, Liquefaction, Penerbit, Kota.")
+    assert parsed.authors[:2] == ["Youd", "Idriss"]
+
+
+def test_mononym_before_connector_is_first_author() -> None:
+    parsed = EX.parse_reference("Sugandi, & Alexander, E. (2020). Judul. Jurnal.")
+    assert parsed.citation_key == "sugandi2020"
+    assert parsed.authors == ["Sugandi", "Alexander"]
+
+
+@pytest.mark.parametrize(
+    ("entry", "key", "year"),
+    [
+        ("Pradana, W. (2025a, 21 Februari). Judul berita. detikJabar. https://x.id", "pradana2025a", 2025),
+        ("Mardiansyah, W. (2026, 4 Juni). Penataan baru bisa dimulai 2027. Metro. https://x.id", "mardiansyah2026", 2026),
+        ("Metrotvnews. (2026, June 4). Judul. https://x.id", "metrotvnews2026", 2026),
+        ("Media Indonesia. (2024, 13 Juni). Judul. https://x.id", "indonesia2024", 2024),
+    ],
+)
+def test_web_style_date_in_year_parenthesis(entry: str, key: str, year: int) -> None:
+    parsed = EX.parse_reference(entry)
+    assert parsed.citation_key == key
+    assert parsed.year == year
+
+
+def test_no_date_markers_share_one_key_in_bibliography_and_text() -> None:
+    assert bib_key("RRI. (t.t.). Bandung pivots. https://rri.co.id") == "rrind"
+    assert bib_key("RRI. (n.d.). Bandung pivots. https://rri.co.id") == "rrind"
+    assert keys("(RRI, n.d.)") == keys("(RRI, t.t.)") == ["rrind"]
+
+
+def test_alias_keys_only_from_explicit_abbreviations() -> None:
+    bracket = EX.parse_reference("[BPS] Badan Pusat Statistik. 2017. Kedatangan Wisatawan.")
+    assert bracket.citation_key == "statistik2017"
+    assert bracket.alias_keys == ["bps2017"]
+    paren = EX.parse_reference("Food and Agriculture Organization (FAO). (2022). The state of food.")
+    assert paren.alias_keys == ["fao2022"]
+    reverse = EX.parse_reference("JRA (Japan Rail Association), 1996, Design Code, Tokyo.")
+    assert reverse.citation_key == "jra1996"
+    assert reverse.alias_keys == ["association1996"]
+    guessed = EX.parse_reference("Food and Agriculture Organization. (2022). The state of food.")
+    assert guessed.alias_keys == []  # singkatan tidak boleh ditebak dari huruf awal
+
+
+@pytest.mark.parametrize(
+    ("entry", "key"),
+    [
+        ("Az. Nasution, Hukum Perlindungan Konsumen (Suatu Pengantar), Diadit Media, Jakarta, 2002", "nasution2002"),
+        ("Surojo Wignjodipuro, Kedudukan Hukum Adat, Gunung Agung, , 1982", "wignjodipuro1982"),
+        ("Hadjon, Philippus M, dkk, 1991, Pengantar Hukum Administrasi, , .", "hadjon1991"),
+        ("Ridwan HR, 2002, Hukum Administrasi Negara, Universitas Islam Press, .", "ridwan2002"),
+        ("Marhaeni Ria Siombo, Hukum Perikanan PT Gramedia Pustaka Utama , 2010, Jakarta", "siombo2010"),
+        ("KrisnaHarahap, Konstitusi Indonesia, Grafiti, Bandung, 2007,", "harahap2007"),
+        ("De Haan P., dkk, 1986, Hukum Tata Pemerintahan, terjemahan. Tanpa penerbit.", "haan1986"),
+        ("Philippe Nonet dan Plillip Selznick, 1978, Law and Society, : Harper.", "nonet1978"),
+        ("Bagir Manan, 1992, Dasar-dasar Perundang-undangan, IND-HILL.CO, Jakarta, 1992.", "manan1992"),
+    ],
+)
+def test_indonesian_legal_style_key_from_first_author(entry: str, key: str) -> None:
+    assert bib_key(entry) == key
+
+
+def test_truncated_entry_without_first_author_has_no_key() -> None:
+    parsed = EX.parse_reference(", J.L., & Mc. Clusky, H.Y. 1980. Community Education. Jossey-Bass.")
+    assert parsed.citation_key is None
+
+
+def _bib_document(lines: list[str]) -> Document:
+    paragraphs = [Paragraph(index=0, text="Daftar Pustaka", is_heading=True)]
+    paragraphs += [Paragraph(index=i + 1, text=t) for i, t in enumerate(lines)]
+    return Document(
+        path=Path("x.docx"),
+        format=DocumentFormat.DOCX,
+        paragraphs=paragraphs,
+        metadata={"bibliography_paragraph_indices": list(range(1, len(lines) + 1))},
+    )
+
+
+def test_subheadings_are_not_bibliography_entries() -> None:
+    doc = _bib_document(
+        [
+            "Literatur:",
+            "Bagir Manan, 1992, Dasar-dasar, Penerbit, Jakarta.",
+            "Peraturan Perundang-Undangan",
+            "Undang-Undang Nomor 18 Tahun 2008 tentang Pengelolaan Sampah.",
+        ]
+    )
+    entries = EX.extract_bibliography(doc)
+    assert [e.raw_text[:5] for e in entries] == ["Bagir", "Undan"]
+
+
+def test_ditto_dash_only_inherits_from_a_valid_previous_author() -> None:
+    doc = _bib_document(
+        [
+            "Bagir Manan, 1992, Dasar-dasar, Penerbit, Jakarta.",
+            "--------------, 2000, Wewenang Propinsi, Makalah, .",
+            ", J.L., & Mc. Clusky, H.Y. 1980. Community Education. Jossey-Bass.",
+            "--------------, 1999, Judul tanpa penulis sah, Penerbit, .",
+        ]
+    )
+    keys_ = [e.citation_key for e in EX.extract_bibliography(doc)]
+    # Entri terpotong berkunci kosong tidak menjadi sumber ditto; ditto sesudahnya ikut kosong
+    # (bukan clusky1999 dan bukan manan1999).
+    assert keys_ == ["manan1992", "manan2000", None, "manan1999"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Undang-Undang Nomor 18 Tahun 2008 tentang Pengelolaan Sampah.",
+        "Undang-Undang Dasar Negara Republik Tahun 1945",
+        "Peraturan Pemerintah Nomor 81 Tahun 2012 tentang Pengelolaan Sampah",
+        "Peraturan Menteri Lingkungan Hidup Nomor 16 Tahun 2011 tentang Pedoman",
+    ],
+)
+def test_regulation_entries_are_recognised(line: str) -> None:
+    assert is_regulation_entry(line)
+
+
+def test_ordinary_entries_are_not_regulations() -> None:
+    assert not is_regulation_entry("Sari, D. (2020). Peraturan daerah dan praktiknya. Jurnal.")

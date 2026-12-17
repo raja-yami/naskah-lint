@@ -11,6 +11,7 @@ from naskah_lint.models.schemas import (
     IssueCategory,
     Severity,
 )
+from naskah_lint.parsers.citation_extractor import is_regulation_entry
 
 _SUFFIXED = re.compile(r"^(\D+\d{4})[a-z]$")
 
@@ -56,7 +57,7 @@ class CitationSyncAnalyzer:
 
         keyed = [e for e in entries if e.citation_key]
         for entry in entries:
-            if not entry.citation_key:
+            if not entry.citation_key and not is_regulation_entry(entry.raw_text):
                 issues.append(
                     Issue(
                         rule_id="CITE-005",
@@ -95,9 +96,15 @@ class CitationSyncAnalyzer:
         for entry in keyed:
             assert entry.citation_key is not None
             bib_by_key.setdefault(entry.citation_key, []).append(entry)
-        bib_by_base: dict[str, list[Citation]] = {}
-        for key, group in bib_by_key.items():
-            bib_by_base.setdefault(_base_key(key), []).extend(group)
+        # Kunci alias (singkatan eksplisit di entri pustaka) ikut mencocokkan sitasi.
+        # Setiap kunci, utama maupun alias, dipetakan ke kunci utama entri.
+        by_any_key: dict[str, set[str]] = {}
+        by_any_base: dict[str, set[str]] = {}
+        for entry in keyed:
+            assert entry.citation_key is not None
+            for any_key in (entry.citation_key, *entry.alias_keys):
+                by_any_key.setdefault(any_key, set()).add(entry.citation_key)
+                by_any_base.setdefault(_base_key(any_key), set()).add(entry.citation_key)
 
         for key, group in bib_by_key.items():
             if len(group) > 1 and not key.isdigit():
@@ -125,10 +132,10 @@ class CitationSyncAnalyzer:
         for citation in citations:
             assert citation.citation_key is not None
             key = citation.citation_key
-            if key in bib_by_key:
-                cited_keys.add(key)
-            elif key == _base_key(key) and key in bib_by_base:
-                cited_keys.update(k for k in bib_by_key if _base_key(k) == key)
+            if key in by_any_key:
+                cited_keys.update(by_any_key[key])
+            elif key == _base_key(key) and key in by_any_base:
+                cited_keys.update(by_any_base[key])
             else:
                 orphans.setdefault(key, []).append(citation)
 

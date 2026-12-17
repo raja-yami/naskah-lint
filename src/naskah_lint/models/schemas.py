@@ -101,6 +101,9 @@ class Citation(BaseModel):
 
     raw_text: str
     citation_key: str | None = None
+    alias_keys: list[str] = Field(default_factory=list)
+    """Kunci alternatif dari singkatan yang tertulis eksplisit di entri pustaka
+    (mis. ``[BPS] Badan Pusat Statistik`` atau ``Nama Lengkap (SINGKATAN)``)."""
     authors: list[str] = Field(default_factory=list)
     year: int | None = Field(default=None, ge=1400, le=2100)
     title: str | None = None

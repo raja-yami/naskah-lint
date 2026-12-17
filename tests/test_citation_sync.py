@@ -114,3 +114,46 @@ def test_cite_002_drops_to_info_when_document_has_footnote_markers() -> None:
     assert "sitasi in-text formal" in issue.message
     assert "catatan kaki" in issue.message
     assert issue.evidence["footnotes_present"] is True
+
+
+# ---- v0.2a.1 Tahap 2: alias singkatan eksplisit dan pengecualian regulasi ---------------
+
+
+def test_explicit_bracket_abbreviation_matches_in_text_citation_of_same_year() -> None:
+    doc = parse(
+        "# T\n\nData tercatat (BPS, 2017).\n\n## Daftar Pustaka\n\n"
+        "[BPS] Badan Pusat Statistik. 2017. Kedatangan Wisatawan. Jakarta.\n"
+    )
+    assert rule_ids(doc) == []
+
+
+def test_alias_still_requires_the_same_year() -> None:
+    doc = parse(
+        "# T\n\nData tercatat (BPS, 2015).\n\n## Daftar Pustaka\n\n"
+        "[BPS] Badan Pusat Statistik. 2017. Kedatangan Wisatawan. Jakarta.\n"
+    )
+    assert rule_ids(doc) == ["CITE-001", "CITE-002"]
+
+
+def test_abbreviation_is_not_guessed_without_explicit_form() -> None:
+    doc = parse(
+        "# T\n\nMenurut FAO (2022) pangan penting.\n\n## Daftar Pustaka\n\n"
+        "Food and Agriculture Organization. (2022). The state of food. Roma.\n"
+    )
+    assert rule_ids(doc) == ["CITE-001", "CITE-002"]
+
+
+def test_regulation_entries_do_not_raise_cite_005_but_unreadable_entries_do() -> None:
+    doc = parse(
+        "# T\n\nIsi (Sari, 2020).\n\n## Daftar Pustaka\n\n"
+        "Sari, D. (2020). Judul. Jurnal.\n\n"
+        "Undang-Undang Nomor 18 Tahun 2008 tentang Pengelolaan Sampah.\n\n"
+        "Catatan kuliah minggu ketiga tanpa pola.\n"
+    )
+    issues = CitationSyncAnalyzer().analyze(doc)
+    assert [i.rule_id for i in issues] == ["CITE-005"]
+    assert "Catatan kuliah" in (issues[0].excerpt or "")
+
+
+def test_alias_keys_field_defaults_to_empty() -> None:
+    assert Citation(raw_text="x").alias_keys == []
