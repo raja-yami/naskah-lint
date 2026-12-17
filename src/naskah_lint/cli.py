@@ -100,7 +100,10 @@ def check(
         Path("refs"),
         "--refs-dir",
         "-r",
-        help="[Belum aktif] Folder PDF referensi lokal. Dipakai mulai v0.3.",
+        help=(
+            "[BELUM AKTIF, folder TIDAK dibaca] Folder PDF referensi lokal untuk pemeriksaan "
+            "isi sumber dan kemiripan (roadmap v0.3). Flag diterima agar skrip tidak rusak."
+        ),
     ),
     online: bool = typer.Option(
         False,
@@ -153,8 +156,8 @@ def check(
         )
     if refs_dir != Path("refs") or refs_dir.exists():
         err_console.print(
-            "[yellow]Catatan:[/yellow] pemeriksaan terhadap PDF di --refs-dir (kutipan, rumus, "
-            "kemiripan) belum aktif; folder ini belum dibaca."
+            "[yellow]Catatan:[/yellow] --refs-dir belum aktif: folder ini tidak dibaca "
+            "(pemeriksaan kutipan, rumus, dan kemiripan terhadap PDF belum tersedia)."
         )
 
     try:
@@ -167,6 +170,7 @@ def check(
             cache_db=cache_db,
             abstract_grounding=abstract_grounding,
             title_search=title_search,
+            refs_dir=(refs_dir if (refs_dir != Path("refs") or refs_dir.exists()) else None),
         )
     except FileNotFoundError as exc:
         available = ", ".join(list_profiles(resolve_rules_dir(rules_dir))) or "-"
@@ -201,7 +205,7 @@ def verify_refs(
         Path("refs"),
         "--refs-dir",
         "-r",
-        help="[Roadmap v0.3] Folder lokal berisi file PDF referensi asli.",
+        help="[BELUM AKTIF, folder TIDAK dibaca] Folder PDF referensi asli (roadmap v0.3).",
     ),
     manuscript: Path | None = typer.Option(
         None,

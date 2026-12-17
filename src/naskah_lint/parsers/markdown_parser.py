@@ -7,7 +7,7 @@ from pathlib import Path
 
 from naskah_lint.models.schemas import Document, DocumentFormat
 from naskah_lint.parsers.base import BaseParser, Block, BlockKind, assemble_document
-from naskah_lint.parsers.citation_extractor import is_bibliography_title
+from naskah_lint.parsers.bibtitle import is_bibliography_title
 from naskah_lint.textutils import normalize_ws
 
 _HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$")

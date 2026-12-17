@@ -12,6 +12,7 @@ from collections.abc import Sequence
 
 from naskah_lint.doi import clean_doi
 from naskah_lint.models.schemas import Citation, Document, Paragraph, SourceLocation
+from naskah_lint.parsers.bibtitle import is_bibliography_title
 from naskah_lint.textutils import ascii_fold, normalize_ws
 
 _YEAR = r"(?:19|20)\d{2}"
@@ -54,12 +55,6 @@ _PLACE_MARKERS = frozenset(
     }
 )  # fmt: skip
 
-_BIB_TITLE = re.compile(
-    r"^\s*(?:bab\s+[\divxlc]+\s*[.:\-]?\s*)?(?:\d+(?:\.\d+)*\.?\s+)?"
-    r"(?:daftar\s+pustaka|daftar\s+referensi|daftar\s+rujukan|referensi|rujukan|"
-    r"references?|bibliography|works\s+cited|literature\s+cited)\s*:?\s*$",
-    re.IGNORECASE,
-)
 
 _PAREN = re.compile(r"\(([^()]{2,250}?)\)")
 _YTOK = rf"(?:{_YEAR}[a-z]?|n\.d\.|t\.t\.)"
@@ -139,6 +134,57 @@ _EDITION_YEAR = re.compile(rf"^(?:[a-z]+\s+){{1,3}}({_YEAR})\.?$")
 _KEY_SURNAME = re.compile(rf"^(.*?)(?:{_YEAR}[a-z]?|nd)$")
 
 
+# Kata pembuka nama lembaga. Frasa berawalan kata ini (>= 2 kata) diperlakukan sebagai satu
+# penulis institusi: kuncinya gabungan seluruh kata bermakna, bukan token terakhir yang rapuh
+# ("Indonesia" bentrok antara "Bank Indonesia" dan "Kementerian Keuangan Republik Indonesia").
+_ORG_KEYWORDS = frozenset(
+    {
+        "dewan", "kementerian", "badan", "bank", "lembaga", "komisi", "departemen", "dinas",
+        "pemerintah", "universitas", "institut", "politeknik", "pusat", "balai", "direktorat",
+        "majelis", "kantor", "perhimpunan", "ikatan", "asosiasi", "yayasan", "persatuan",
+        "world", "international", "united", "national", "european", "asian", "federal",
+        "ministry", "department", "agency", "organization", "organisation", "council",
+        "commission", "bureau", "institute", "university", "office", "centre", "center",
+        "association", "society", "foundation",
+    }
+)  # fmt: skip
+_ORG_STOPWORDS = frozenset({"dan", "and", "of", "for", "untuk", "the", "di", "dari", "&"})
+_ORG_TAIL = ("republik indonesia", "ri")
+_ORG_LEAD = "|".join(sorted((w.capitalize() for w in _ORG_KEYWORDS), key=len, reverse=True))
+# "Dewan Energi Nasional (2023)" / "Kementerian Energi dan Sumber Daya Mineral (2022)" di narasi.
+_NARRATIVE_ORG = re.compile(
+    rf"\b(?P<org>(?:{_ORG_LEAD})(?:\s+(?:[A-ZÀ-Þ][\w'’\-]*|dan|and|of|for|untuk))+?)\s*,?\s*"
+    rf"\(\s*(?P<years>{_YLIST})(?:\s*[,:][^)]*)?\)"
+)
+
+
+def _org_tokens(phrase: str) -> list[str] | None:
+    """Token bermakna nama lembaga (huruf kecil tanpa aksen), atau None bila bukan lembaga."""
+    cleaned = _ET_AL.sub("", phrase.strip(" .,;"))
+    if "&" in cleaned or "," in cleaned:
+        return None
+    words = cleaned.split()
+    if len(words) < 2 or ascii_fold(words[0]).lower() not in _ORG_KEYWORDS:
+        return None
+    content = [w for w in words if w.lower() not in _ORG_STOPWORDS]
+    if len(content) < 2 or not all(w[:1].isupper() for w in content):
+        return None
+    tokens = [re.sub(r"[^a-z0-9]", "", ascii_fold(w).lower()) for w in content]
+    tokens = [tok for tok in tokens if tok]
+    tail = " ".join(tokens[-2:])
+    if len(tokens) >= 4 and tail == _ORG_TAIL[0]:
+        tokens = tokens[:-2]
+    elif len(tokens) >= 3 and tokens[-1] == _ORG_TAIL[1]:
+        tokens = tokens[:-1]
+    return tokens if len(tokens) >= 2 else None
+
+
+def org_slug(phrase: str) -> str | None:
+    """Kunci lembaga dari semua kata bermakna, mis. "dewanenerginasional"."""
+    tokens = _org_tokens(phrase)
+    return "".join(tokens) if tokens else None
+
+
 def _surname_key(phrase: str) -> str:
     """Kunci nama belakang (huruf kecil tanpa aksen) dari frasa nama penulis."""
     words = phrase.strip(" .,;").split()
@@ -153,11 +199,6 @@ def _key_surname(key: str | None) -> str:
 def _copy_citation(source: Citation, raw_text: str) -> Citation:
     """Salin sitasi yang dirujuk ulang oleh "Ibid."/"Op. cit." dengan teks catatan baru."""
     return source.model_copy(update={"raw_text": raw_text, "from_footnote": True})
-
-
-def is_bibliography_title(text: str) -> bool:
-    """Return True if text looks like a 'Daftar Pustaka' / 'References' heading."""
-    return bool(_BIB_TITLE.match(text))
 
 
 def find_bibliography_indices(
@@ -205,11 +246,17 @@ def _continues_name(segment: str) -> bool:
 
 
 def make_key(surname_phrase: str, year: str) -> str | None:
-    """Build a matching key like 'sari2020' from the last word of a surname phrase."""
+    """Build a matching key like 'sari2020' from the last word of a surname phrase.
+
+    Frasa lembaga (berawalan "Dewan", "Kementerian", "World", ...) memakai gabungan seluruh kata
+    bermakna, mis. 'dewanenerginasional2023'.
+    """
     words = _ET_AL.sub("", surname_phrase.strip(" .,;&")).split()
     if not words:
         return None
-    surname = re.sub(r"[^a-z0-9]", "", ascii_fold(re.sub(r"['’]s$", "", words[-1])))
+    surname = org_slug(surname_phrase) or re.sub(
+        r"[^a-z0-9]", "", ascii_fold(re.sub(r"['’]s$", "", words[-1]))
+    )
     year_key = re.sub(r"[^a-z0-9]", "", year.lower())
     if year_key == "tt":  # "t.t." (tanpa tahun) disetarakan dengan "n.d."
         year_key = "nd"
@@ -276,6 +323,26 @@ class CitationExtractor:
             if produced:
                 taken.append((match.start(), match.end()))
 
+        for match in _NARRATIVE_ORG.finditer(text):
+            if overlaps(match.start(), match.end()):
+                continue
+            org = match.group("org")
+            produced = False
+            for year in _expand_years(match.group("years")):
+                key = make_key(org, year)
+                if key is None:
+                    continue
+                citation = Citation(
+                    raw_text=match.group(0),
+                    citation_key=key,
+                    authors=[org],
+                    year=int(year[:4]) if year[:4].isdigit() else None,
+                )
+                found.append((match.start(), match.end(), citation))
+                produced = True
+            if produced:
+                taken.append((match.start(), match.end()))
+
         for match in _NARRATIVE.finditer(text):
             surname = match.group("name")
             if surname.lower() in _NOT_AUTHORS or overlaps(match.start(), match.end()):
@@ -333,7 +400,7 @@ class CitationExtractor:
             return []
         if all(w.strip(".,").lower() in _LABEL_WORDS for w in words):
             return []  # label tabel/gambar: "(Peneliti, 2025)", "(Data Diolah, 2025)"
-        names = _split_authors(authors_raw)
+        names = [authors_raw] if org_slug(authors_raw) else _split_authors(authors_raw)
         if not names:
             return []
         citations: list[Citation] = []
@@ -634,8 +701,9 @@ class CitationExtractor:
     def _organisation_authors(prefix: str) -> tuple[list[str], list[str]]:
         """Return (authors, alias_phrases) for an organisation-style author block.
 
-        Singkatan hanya diambil bila tertulis eksplisit: ``[BPS] Badan Pusat Statistik``,
-        ``Nama Lengkap (SINGKATAN)`` atau ``SINGKATAN (Nama Lengkap)``. Tidak ada tebakan.
+        Singkatan eksplisit: ``[BPS] Badan Pusat Statistik``, ``Nama Lengkap (SINGKATAN)`` atau
+        ``SINGKATAN (Nama Lengkap)``. Tidak ada tebakan dari huruf awal. Nama lembaga berawalan
+        kata baku ("Dewan", "World", ...) tidak dipecah di "dan"/"&"; kuncinya dari seluruh nama.
         """
         organisation = prefix.strip(" .,&")
         aliases: list[str] = []
@@ -654,6 +722,8 @@ class CitationExtractor:
             aliases.append(acronym_first.group(2))
         if not organisation:
             return [], []
+        if org_slug(organisation):
+            return [organisation], aliases  # nama lembaga tidak dipecah di dan/&
         parts = [
             seg.strip(" .,&")
             for seg in re.split(r"\s+(?:dan|and)\s+|\s*&\s*", organisation)

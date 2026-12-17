@@ -232,10 +232,11 @@ class InternalGroundingAnalyzer:
             category=IssueCategory.SOURCE_GROUNDING,
             severity=severity,
             message=(
-                f"Paragraf ini memuat {' dan '.join(labels)} tetapi tidak ada sitasi in-text "
-                "formal (penulis-tahun atau nomor) di paragraf yang sama. Abaikan bila ini "
-                "hasil penelitian Anda sendiri atau sumbernya dikutip lewat cara yang tidak "
-                "dikenali pemeriksa."
+                f"Heuristik pola (bukan verifikasi sumber): paragraf ini memuat "
+                f"{' dan '.join(labels)} tetapi tidak ada sitasi in-text formal "
+                "(penulis-tahun atau nomor) di paragraf yang sama. Sitasi di paragraf lain, "
+                "hasil penelitian Anda sendiri, dan gaya sitasi yang tidak dikenali "
+                "tidak dibedakan; periksa manual dan abaikan bila sumbernya sudah jelas."
             ),
             location=paragraph_location(document, candidate.paragraph),
             excerpt=candidate.first.sentence[:160],
@@ -245,6 +246,8 @@ class InternalGroundingAnalyzer:
                 "matches": [h.snippet for h in hits[:3]],
                 "has_study_signal": bool(candidate.study),
                 "has_numeric_signal": bool(candidate.numeric),
+                "scope": "paragraph",
+                "basis": "heuristic_pattern",
             },
         )
 

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+from rapidfuzz import fuzz
+
 from naskah_lint.models.schemas import (
     Citation,
     Document,
@@ -19,6 +21,44 @@ _SUFFIXED = re.compile(r"^(\D+\d{4})[a-z]$")
 def _base_key(key: str) -> str:
     match = _SUFFIXED.match(key)
     return match.group(1) if match else key
+
+
+_SURNAME_YEAR = re.compile(r"^(?P<name>[a-z0-9]*?[a-z])(?P<year>(?:19|20)\d{2}[a-z]?|nd)$")
+_TYPO_MIN_NAME = 4  # nama lebih pendek terlalu mudah mirip secara kebetulan
+_TYPO_MIN_SIMILARITY = 85.0
+
+
+def _split_key(key: str) -> tuple[str, str] | None:
+    match = _SURNAME_YEAR.match(key)
+    return (match.group("name"), _base_key(key)[len(match.group("name")) :]) if match else None
+
+
+def _typo_candidates(key: str, entries: list[Citation]) -> list[tuple[Citation, float]]:
+    """Entri pustaka bertahun sama dengan nama belakang mirip (salah ketik ringan), terbaik dulu.
+
+    Hanya saran: tidak mengubah hasil pencocokan. Nama pendek (< 4 huruf), tahun berbeda, dan
+    kunci angka (IEEE) tidak pernah disarankan.
+    """
+    parts = _split_key(key)
+    if parts is None or len(parts[0]) < _TYPO_MIN_NAME:
+        return []
+    name, year = parts
+    found: list[tuple[Citation, float]] = []
+    for entry in entries:
+        other = _split_key(entry.citation_key or "")
+        if other is None or other[1] != year or other[0] == name:
+            continue
+        score = float(fuzz.ratio(name, other[0]))
+        if score >= _TYPO_MIN_SIMILARITY:
+            found.append((entry, score))
+    found.sort(key=lambda item: -item[1])
+    return found[:2]
+
+
+def _describe(entry: Citation) -> str:
+    names = [a for a in entry.authors if a][:2]
+    who = " & ".join(names) if names else entry.raw_text[:40]
+    return f"{who} ({entry.year})" if entry.year is not None else who
 
 
 class CitationSyncAnalyzer:
@@ -141,6 +181,32 @@ class CitationSyncAnalyzer:
 
         for key, group in orphans.items():
             first = group[0]
+            typos = _typo_candidates(key, keyed)
+            suggestion = (
+                "Tambahkan sumbernya ke daftar pustaka dari file asli di ./refs/, atau "
+                "hapus sitasi ini bila sumbernya memang tidak pernah Anda baca."
+            )
+            evidence: dict[str, object] = {
+                "key": key,
+                "occurrences": len(group),
+                "matched": first.raw_text,
+            }
+            if typos:
+                guesses = "; ".join(_describe(entry) for entry, _score in typos)
+                suggestion = (
+                    f"Mungkin maksud Anda: {guesses}? Bila ya, perbaiki ejaan nama penulis di "
+                    "teks atau di daftar pustaka. Bila bukan, "
+                    + suggestion[0].lower()
+                    + suggestion[1:]
+                )
+                evidence["did_you_mean"] = [
+                    {
+                        "key": entry.citation_key,
+                        "reference": _describe(entry),
+                        "similarity": round(score, 1),
+                    }
+                    for entry, score in typos
+                ]
             issues.append(
                 Issue(
                     rule_id="CITE-001",
@@ -152,11 +218,8 @@ class CitationSyncAnalyzer:
                     ),
                     location=first.location,
                     excerpt=first.raw_text,
-                    suggestion=(
-                        "Tambahkan sumbernya ke daftar pustaka dari file asli di ./refs/, atau "
-                        "hapus sitasi ini bila sumbernya memang tidak pernah Anda baca."
-                    ),
-                    evidence={"key": key, "occurrences": len(group), "matched": first.raw_text},
+                    suggestion=suggestion,
+                    evidence=evidence,
                 )
             )
 

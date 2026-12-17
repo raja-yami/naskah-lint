@@ -308,3 +308,32 @@ def test_cli_help_lists_abstract_grounding_flag() -> None:
     result = CliRunner().invoke(app, ["check", "--help"], env={"COLUMNS": "200"})
     assert result.exit_code == 0
     assert "--abstract-grounding" in result.output
+
+
+# ---- Langkah 4.5: nama penulis sitasi sendiri bukan penanda netral -----------------------
+
+
+def test_neutral_markers_drop_compound_accented_and_institution_author_words() -> None:
+    text = "Oktori Ayunku dan Agénor serta Dewan Energi Nasional menemukan CO2 sebesar 61 ton."
+    names = {"Oktori", "Ayunku", "Agénor", "Dewan Energi Nasional"}
+    markers = neutral_markers(text, names)
+    assert not any(m.startswith("name:") for m in markers)  # semua nama penulis tersaring
+    assert {"acr:co2", "num:61"} <= markers
+    # tanpa pengecualian, nama majemuk dihitung sebagai penanda
+    assert any(m.startswith("name:") for m in neutral_markers(text))
+
+
+def test_neutral_markers_keep_names_that_are_not_authors() -> None:
+    markers = neutral_markers("Menurut Handoyo, PLTU Suralaya efisien.", {"Handoyo"})
+    assert "name:suralaya" in markers and "name:handoyo" not in markers
+
+
+def test_author_names_of_every_citation_in_sentence_are_excluded(rules: Path) -> None:
+    # Hanya nama penulis (dua sitasi) yang tidak ada di abstrak; sisanya tidak ada penanda netral.
+    doc = _doc(
+        "Penelitian Handoyo et al. (2024) dan Oktori & Ayunku (2020) membuktikan bahwa "
+        "pengaruh tersebut sangat kuat pada banyak wilayah (Sari, 2020).",
+        lang="id",
+    )
+    issues, _a = _run(doc, rules=rules)
+    assert issues == []  # < 2 penanda netral setelah nama penulis disaring

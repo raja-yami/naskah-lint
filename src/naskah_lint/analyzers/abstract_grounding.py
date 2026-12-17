@@ -63,7 +63,7 @@ _NUMBER_UNIT = re.compile(
 )
 _NUMBER = re.compile(r"(?<![\w.,])\d+(?:[.,]\d+)?(?![\w])")
 _ACRONYM = re.compile(r"\b(?:[A-Z]{2,}[0-9]*|[A-Z][a-z]?\d[A-Za-z0-9]*)\b")
-_PROPER = re.compile(r"(?<![.!?]\s)(?<!^)\b([A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})*)")
+_PROPER = re.compile(r"(?<![.!?]\s)(?<!^)\b([A-ZÀ-Þ][a-zà-ÿ]{2,}(?:\s+[A-ZÀ-Þ][a-zà-ÿ]{2,})*)")
 _PAREN_CITE = re.compile(r"\([^()]*(?:19|20)\d{2}[a-z]?[^()]*\)")
 _UNIT_ALIASES = {"persen": "%", "percent": "%"}
 
@@ -75,6 +75,7 @@ class _Unit:
     citation: Citation
     entry_key: str
     sources_in_sentence: int = 1
+    cited_names: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -113,9 +114,25 @@ def _is_year(raw: str) -> bool:
     return bool(re.fullmatch(r"(?:19|20)\d{2}", raw))
 
 
+def excluded_name_words(names: set[str] | frozenset[str]) -> set[str]:
+    """Kata-kata nama penulis (huruf kecil, tanpa aksen, tanpa tanda baca) untuk disaring."""
+    words: set[str] = set()
+    for name in names:
+        for word in re.split(r"[\s,.&;]+", ascii_fold(name).lower()):
+            if len(word) >= 2 and word not in {"dan", "and", "et", "al", "dkk"}:
+                words.add(word)
+    return words
+
+
 def neutral_markers(text: str, exclude: set[str] | None = None) -> set[str]:
-    """Penanda netral bahasa: angka (bukan tahun), akronim/rumus kimia, dan nama diri."""
-    excluded = {e.lower() for e in (exclude or set())}
+    """Penanda netral bahasa: angka (bukan tahun), akronim/rumus kimia, dan nama diri.
+
+    ``exclude`` berisi nama penulis sitasi pada kalimat (nama sendiri bukan sinyal topik). Setiap
+    kata nama dibandingkan tanpa aksen dan tanpa beda huruf besar/kecil, sehingga "Agénor",
+    "Oktori & Ayunku", dan "Dewan Energi Nasional" ikut tersaring walau tertangkap sebagai
+    satu frasa nama diri.
+    """
+    excluded = excluded_name_words(exclude or set())
     markers: set[str] = set()
     for raw in _NUMBER.findall(text):
         if not _is_year(raw):
@@ -125,9 +142,14 @@ def neutral_markers(text: str, exclude: set[str] | None = None) -> set[str]:
     for acronym in _ACRONYM.findall(text):
         markers.add(f"acr:{acronym.lower()}")
     for match in _PROPER.finditer(text):
-        name = match.group(1)
-        if name.lower() not in excluded and name.lower() not in _STOPWORDS:
-            markers.add(f"name:{ascii_fold(name).lower()}")
+        words = [
+            ascii_fold(w).lower()
+            for w in match.group(1).split()
+            if ascii_fold(w).lower() not in excluded
+        ]
+        name = " ".join(words)
+        if name and name not in _STOPWORDS:
+            markers.add(f"name:{name}")
     return markers
 
 
@@ -305,7 +327,23 @@ class AbstractGroundingAnalyzer:
                     for c in all_by_paragraph.get(index, [])
                     if c.location is not None and span[0] <= (c.location.char_offset or 0) < span[1]
                 }
-                units.append(_Unit(index, span[2], citation, entry_key, max(1, len(in_span))))
+                cited_names = {
+                    name
+                    for c in all_by_paragraph.get(index, [])
+                    if c.location is not None and span[0] <= (c.location.char_offset or 0) < span[1]
+                    for name in c.authors
+                }
+                cited_names.update(citation.authors)
+                units.append(
+                    _Unit(
+                        index,
+                        span[2],
+                        citation,
+                        entry_key,
+                        max(1, len(in_span)),
+                        frozenset(cited_names),
+                    )
+                )
         return units
 
     # ---- penilaian ---------------------------------------------------------------------
@@ -381,9 +419,7 @@ class AbstractGroundingAnalyzer:
     def _cross_language(
         self, unit: _Unit, record: WorkAbstract, sentence_lang: str, source_lang: str
     ) -> _Candidate | None:
-        exclude = {a for a in unit.citation.authors}
-        exclude.update(a.split()[-1] for a in unit.citation.authors if a.split())
-        ours = neutral_markers(_strip_citations(unit.sentence), exclude)
+        ours = neutral_markers(_strip_citations(unit.sentence), set(unit.cited_names))
         if len(ours) < 2:
             return None  # tanpa penanda netral yang cukup: tidak ada temuan
         theirs = neutral_markers(_source_text(record))

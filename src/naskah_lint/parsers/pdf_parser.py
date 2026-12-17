@@ -13,7 +13,7 @@ import pdfplumber
 
 from naskah_lint.models.schemas import Document, DocumentFormat
 from naskah_lint.parsers.base import BaseParser, Block, assemble_document
-from naskah_lint.parsers.citation_extractor import is_bibliography_title
+from naskah_lint.parsers.bibtitle import is_bibliography_title
 from naskah_lint.parsers.headings import (
     assign_heading_levels,
     demote_list_runs,
@@ -250,6 +250,39 @@ def _make_line(words: list[_Word], page_num: int, col_x0: float, col_x1: float) 
     )
 
 
+_GUTTER_MIN_GAP = 8.0  # celah minimum antara kolom kiri dan kanan pada satu baris
+_COLUMN_REPEAT_TOL = 1.5  # awal kolom kanan dianggap "berulang" bila selisihnya <= 1,5 pt
+_COLUMN_REPEAT_SHARE = 0.5  # porsi baris bercelah yang awal kanannya berulang di dekat tengah
+_COLUMN_START_MAX_RATIO = 0.15  # awal kolom kanan paling jauh 15% lebar halaman dari tengah
+
+
+def _gutter_starts(parts: list[tuple[bool, list[_Word], list[_Word]]]) -> list[float]:
+    """x0 kata pertama kolom kanan pada baris yang punya celah tengah >= ``_GUTTER_MIN_GAP``."""
+    return [
+        min(w.x0 for w in right)
+        for crossing, left, right in parts
+        if not crossing
+        and left
+        and right
+        and (min(w.x0 for w in right) - max(w.x1 for w in left)) >= _GUTTER_MIN_GAP
+    ]
+
+
+def _columns_aligned(
+    starts: list[float], *, mid_x: float, gutter_half: float, page_width: float, min_rows: int
+) -> bool:
+    """Dua kolom sungguhan: awal kolom kanan berulang di x yang sama, dekat tengah halaman.
+
+    Pada kolom sungguhan banyak baris berawal persis di x yang sama (paragraf biasa, inden, butir
+    daftar membentuk beberapa kluster). Celah kebetulan pada teks satu kolom rata kiri-kanan jatuh
+    di x yang berbeda-beda (tidak berulang), dan tabel di sisi kanan halaman jauh dari tengah.
+    """
+    low, high = mid_x - gutter_half, mid_x + _COLUMN_START_MAX_RATIO * page_width
+    band = [s for s in starts if low <= s <= high]
+    repeated = sum(1 for s in band if sum(1 for o in band if abs(o - s) <= _COLUMN_REPEAT_TOL) >= 2)
+    return repeated >= min_rows and repeated / max(1, len(starts)) >= _COLUMN_REPEAT_SHARE
+
+
 def _order_page_lines(words: list[_Word], page_width: float, page_num: int) -> list[_Line]:
     rows = _group_words_into_rows(words)
     if not rows:
@@ -271,16 +304,11 @@ def _order_page_lines(words: list[_Word], page_width: float, page_num: int) -> l
         return False, left, right
 
     classified = [split_row(r) for r in rows]
-    both_sides_count = sum(
-        1
-        for crossing, left, right in classified
-        if not crossing
-        and left
-        and right
-        and (min(w.x0 for w in right) - max(w.x1 for w in left)) >= 8.0
-    )
+    page_starts = _gutter_starts(classified)
 
-    if both_sides_count < 3:
+    if not _columns_aligned(
+        page_starts, mid_x=mid_x, gutter_half=gutter_half, page_width=page_width, min_rows=2
+    ):
         col_x0 = min(w.x0 for r in rows for w in r.words)
         col_x1 = max(w.x1 for r in rows for w in r.words)
         return [_make_line(list(r.words), page_num, col_x0, col_x1) for r in rows]
@@ -308,15 +336,11 @@ def _order_page_lines(words: list[_Word], page_width: float, page_num: int) -> l
             idx += 1
         zone_rows = rows[zone_start:idx]
         zone_parts = classified[zone_start:idx]
-        zone_both = sum(
-            1
-            for _, l_words, r_words in zone_parts
-            if l_words
-            and r_words
-            and (min(w.x0 for w in r_words) - max(w.x1 for w in l_words)) >= 8.0
-        )
+        zone_starts = _gutter_starts(zone_parts)
 
-        if zone_both < 2:
+        if not _columns_aligned(
+            zone_starts, mid_x=mid_x, gutter_half=gutter_half, page_width=page_width, min_rows=2
+        ):
             col_x0 = min(w.x0 for r in zone_rows for w in r.words)
             col_x1 = max(w.x1 for r in zone_rows for w in r.words)
             for r in zone_rows:

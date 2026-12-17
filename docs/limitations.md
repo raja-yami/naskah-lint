@@ -16,6 +16,14 @@ Transparansi adalah bagian utama dari proyek ini. Berikut hal-hal yang secara me
 - **DOI "tidak ditemukan" belum tentu salah.** Crossref dan OpenAlex tidak mencakup semua agensi DOI (mis. DataCite). Pesan `BIB-001` untuk DOI menyarankan pemeriksaan manual lewat `https://doi.org/<doi>`.
 - **Batas laju.** Satu run dibatasi 300 permintaan, dengan jeda minimal 0,25 detik per layanan dan retry untuk HTTP 429/502/503/504. Naskah dengan daftar pustaka sangat panjang bisa memerlukan lebih dari satu run (hasil yang sudah di-cache dipakai ulang).
 
+## Keterbatasan Kalibrasi Parser dan Sitasi (v0.3, langkah 4.5)
+
+- **Deteksi dua kolom PDF kini mensyaratkan awal kolom kanan yang berulang.** Baris dianggap dua kolom hanya bila sedikitnya separuh baris bercelah tengah berawal di x yang sama (selisih <= 1,5 pt) di dekat tengah halaman. Halaman satu kolom berteks rata kiri-kanan tidak lagi dipecah hanya karena beberapa baris kebetulan punya celah kata di tengah. Pada korpus uji 27 dokumen, perubahan ini hanya mengubah dua berkas: satu membaik (`CITE-001`/`CITE-002` turun), satu memunculkan header jurnal berjalan sebagai entri pustaka terpisah (`CITE-005`) yang sebelumnya menempel diam-diam ke entri lain. Halaman dua kolom dengan awal kolom kanan yang sangat tidak beraturan (mis. campuran gambar dan teks) bisa terbaca satu kolom.
+- **Teks PDF yang bertumpuk dengan layer rumus tetap bisa rusak.** Kasus `Bayramli & Karimli, 2024` pada halaman yang memuat gambar persamaan menghasilkan karakter selang-seling (`K-a--ri-m--li,-`) karena layer teks rumus bertumpuk di baris yang sama; sitasinya tidak terbaca dan entri pustakanya bisa tampil sebagai `CITE-002`. Ini berbeda dari kasus `et al.` yang sudah diperbaiki dan belum ditangani.
+- **Kunci penulis lembaga hanya untuk nama berawalan kata baku.** Daftar kata pembuka (`Dewan`, `Kementerian`, `Badan`, `Bank`, `Lembaga`, `World`, `International`, `United`, ...) bersifat tetap; lembaga bernama lain (mis. `Open Science Collaboration`) masih memakai token terakhir. Sitasi yang hanya memakai singkatan (`IEA`, `ESDM`) baru cocok bila singkatan itu tertulis eksplisit di entri pustaka. Kunci lembaga berubah dibanding v0.2, sehingga cache lama yang bergantung pada kunci itu tidak terpengaruh (cache memakai DOI/judul, bukan kunci sitasi).
+- **Saran "Mungkin maksud Anda" pada `CITE-001` hanya untuk salah ketik ringan** (kemiripan nama >= 85, tahun sama, nama minimal 4 huruf) dan tidak mengubah hasil pencocokan.
+- **`--refs-dir` belum aktif.** Folder tidak dibaca; bantuan CLI dan catatan laporan menyatakannya. `GROUND-001` adalah heuristik pola di dalam naskah, bukan verifikasi sumber.
+
 ## Keterbatasan Audit Draf Mandiri (`GROUND-001`, `SIM-001`)
 
 Kedua pemeriksaan bersifat heuristik. Temuannya adalah petunjuk untuk ditinjau, bukan bukti kesalahan.

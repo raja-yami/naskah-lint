@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 
 from naskah_lint.parsers.base import Block
+from naskah_lint.parsers.bibtitle import is_bibliography_title
 
 BAB_HEADING = re.compile(r"^\s*bab\s+(?:[ivxlc]+|\d+)\b", re.IGNORECASE)
 NUM_HEADING = re.compile(r"^\s*(\d+(?:\.\d+)*)\.?\s+([A-ZÀ-Þ].+)$")
@@ -134,6 +135,12 @@ def classify_unstyled_heading(
         return False, 1
     if stripped.endswith((".", ",", ";", "?", "!")) or "\t" in text:
         return False, 1
+    if re.search(r"(?:[.\u2026\u00b7]\s?){4,}", stripped):
+        return False, 1  # titik pengisi daftar isi
+    # Judul daftar pustaka berdiri sendiri hampir pasti heading walau tidak tebal/berstyle;
+    # tanpa ini entri pustaka ikut menjadi isi bagian sebelumnya (mis. Kesimpulan).
+    if is_bibliography_title(stripped):
+        return True, 1
     if not (all_bold or larger_than_body):
         return False, 1
     if re.search(r"(?:[.\u2026\u00b7]\s?){4,}", stripped):

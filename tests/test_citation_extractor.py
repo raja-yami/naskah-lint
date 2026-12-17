@@ -50,7 +50,7 @@ def test_false_positives_are_ignored() -> None:
 
 def test_particle_surname_key() -> None:
     assert keys("Seperti ditunjukkan (van der Berg, 2018).") == ["berg2018"]
-    assert make_key("Kementerian Kesehatan RI", "2020") == "ri2020"
+    assert make_key("Kementerian Kesehatan RI", "2020") == "kementeriankesehatan2020"
 
 
 @pytest.mark.parametrize(
@@ -62,7 +62,7 @@ def test_particle_surname_key() -> None:
         ('[3] A. B. Sari, C. Putra, "Judul IEEE," J. Kimia, 2021.', "3", 2021),
         ('12. B. Wijaya, "Judul bernomor," Penerbit, 2015.', "12", 2015),
         ("3. Sari, D. (2020). Judul APA dalam daftar bernomor.", "sari2020", 2020),
-        ("Kementerian Kesehatan RI. (2020). Pedoman. Jakarta.", "ri2020", 2020),
+        ("Kementerian Kesehatan RI. (2020). Pedoman. Jakarta.", "kementeriankesehatan2020", 2020),
     ],
 )
 def test_parse_reference(entry: str, key: str, year: int) -> None:
@@ -290,7 +290,7 @@ def test_no_date_markers_share_one_key_in_bibliography_and_text() -> None:
 
 def test_alias_keys_only_from_explicit_abbreviations() -> None:
     bracket = EX.parse_reference("[BPS] Badan Pusat Statistik. 2017. Kedatangan Wisatawan.")
-    assert bracket.citation_key == "statistik2017"
+    assert bracket.citation_key == "badanpusatstatistik2017"
     assert bracket.alias_keys == ["bps2017"]
     paren = EX.parse_reference(
         "Food and Agriculture Organization (FAO). (2022). The state of food."

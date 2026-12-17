@@ -35,7 +35,7 @@ def test_ipb_style_continuations_merge_and_new_entries_split(tmp_path: Path) -> 
         "Marpaung H, Herman B. 2002. Pengantar. Bandung (ID): Alfa.",
     ]
     doc = _doc([(t, 130.0 + 14.0 * i) for i, t in enumerate(lines)], tmp_path)
-    assert _keys(doc) == ["statistik2017", "ardiansyah2017", "cao2015", "marpaung2002"]
+    assert _keys(doc) == ["badanpusatstatistik2017", "ardiansyah2017", "cao2015", "marpaung2002"]
     assert "http://contoh.example/data/" in doc.bibliography_entries[0].raw_text
 
 
@@ -47,7 +47,7 @@ def test_year_led_line_continues_organisation_author_line(tmp_path: Path) -> Non
         "Wong J. 2010. Pemasaran. Jakarta (ID): Elex.",
     ]
     doc = _doc([(t, 130.0 + 14.0 * i) for i, t in enumerate(lines)], tmp_path)
-    assert _keys(doc) == ["koperasi2017", "wong2010"]
+    assert _keys(doc) == ["kementeriankoperasiusahakecil2017", "wong2010"]
 
 
 def test_label_in_separate_row_is_attached_to_following_entry(tmp_path: Path) -> None:

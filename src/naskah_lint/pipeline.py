@@ -55,8 +55,12 @@ def run_check(
     cache_db: Path = DEFAULT_CACHE_PATH,
     abstract_grounding: bool = False,
     title_search: bool = False,
+    refs_dir: Path | None = None,
 ) -> tuple[Document, AuditReport]:
     """Parse `path` and run all implemented analyzers for the given profile.
+
+    ``refs_dir`` (``--refs-dir``) BELUM AKTIF: folder tidak dibaca; bila diisi, laporan
+    memuat catatan status yang jujur (pemeriksaan isi PDF/kemiripan belum ada).
 
     ``title_search=True`` (``--title-search``) menyalakan pencarian judul Crossref/OpenAlex
     untuk entri tanpa DOI pada run ini saja (butuh ``online``); profil YAML tidak diubah.
@@ -72,6 +76,8 @@ def run_check(
     issues: list[Issue] = []
     notes: list[str] = []
     metrics: dict[str, Any] = {}
+    if refs_dir is not None:
+        notes.append(refs_dir_inactive_note(refs_dir))
     if abstract_grounding:
         config.checks["abstract_grounding"] = True
         notes.append(
@@ -175,6 +181,15 @@ def run_check(
     return document, report
 
 
+def refs_dir_inactive_note(refs_dir: Path) -> str:
+    """Catatan status ``--refs-dir``: folder diterima tetapi TIDAK dibaca (belum aktif)."""
+    return (
+        f"--refs-dir '{refs_dir}' belum aktif: folder ini tidak dibaca. Pemeriksaan isi "
+        "sumber (kutipan, angka, rumus) dan kemiripan terhadap PDF belum tersedia "
+        "(roadmap v0.3); GROUND-001 hanya memeriksa pola di dalam naskah ini."
+    )
+
+
 def run_verify_refs(
     manuscript: Path,
     *,
@@ -194,10 +209,7 @@ def run_verify_refs(
             "hanya hasil pencarian judul yang sudah ada di cache lokal yang dipakai."
         )
     if refs_dir is not None and (refs_dir != Path("refs") or refs_dir.exists()):
-        notes.append(
-            f"Catatan: pencocokan isi PDF di '{refs_dir}' belum aktif (roadmap v0.3); "
-            "verifikasi saat ini memeriksa metadata daftar pustaka."
-        )
+        notes.append(refs_dir_inactive_note(refs_dir))
     for warning in document.metadata.get("parse_warnings", []):
         notes.append(f"Parser: {warning}")
 
