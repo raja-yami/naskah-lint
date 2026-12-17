@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
+from naskah_lint.doi import clean_doi
 from naskah_lint.models.schemas import Citation, Document, Paragraph, SourceLocation
 from naskah_lint.textutils import ascii_fold, normalize_ws
 
@@ -519,7 +520,7 @@ class CitationExtractor:
         """Parse one bibliography entry into a Citation (best-effort)."""
         raw = normalize_ws(text)
         doi_match = _DOI.search(raw)
-        doi = doi_match.group(1).rstrip(".,;)") if doi_match else None
+        doi = (clean_doi(doi_match.group(1)) or None) if doi_match else None
 
         ieee = _IEEE_LEAD.match(raw)
         numbered = _NUM_LEAD.match(raw)

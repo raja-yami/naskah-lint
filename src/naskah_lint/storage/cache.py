@@ -22,19 +22,14 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from naskah_lint.doi import normalize_doi
+
 DEFAULT_CACHE_PATH = Path(".naskah-lint/cache.sqlite3")
 DEFAULT_TTL_SECONDS = 7 * 24 * 60 * 60  # 7 days
 DEFAULT_ABSTRACT_TTL_SECONDS = 30 * 24 * 60 * 60  # 30 days
 SCHEMA_VERSION = 2
 
-_DOI_PREFIX_RE = re.compile(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", re.IGNORECASE)
 _OPENALEX_ID_RE = re.compile(r"^(?:https?://openalex\.org/)?(W\d+)$", re.IGNORECASE)
-
-
-def normalize_doi(doi: str) -> str:
-    """Normalize a DOI string by stripping URL prefixes and whitespace."""
-    cleaned = _DOI_PREFIX_RE.sub("", doi.strip())
-    return cleaned.rstrip(".").lower()
 
 
 def normalize_openalex_id(openalex_id: str) -> str | None:

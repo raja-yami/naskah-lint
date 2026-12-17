@@ -202,7 +202,7 @@ def test_bib_verifier_handles_network_errors_without_crashing(
         return httpx.Response(429, request=request)
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
-    verifier = BibVerifier(cache=cache, client=client)
+    verifier = BibVerifier(cache=cache, client=client, sleep=lambda _s: None)
     result = verifier.verify_with_result([entry], online=True)
 
     assert result.network_errors == 1

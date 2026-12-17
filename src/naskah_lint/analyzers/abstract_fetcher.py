@@ -24,13 +24,13 @@ import httpx
 from rapidfuzz import fuzz
 
 from naskah_lint import net
+from naskah_lint.doi import normalize_doi
 from naskah_lint.models.schemas import Citation
 from naskah_lint.storage.cache import (
     LocalCache,
     WorkAbstract,
     build_metadata_cache_key,
     build_work_key,
-    normalize_doi,
     normalize_openalex_id,
 )
 

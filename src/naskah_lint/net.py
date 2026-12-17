@@ -125,6 +125,10 @@ class ServiceStopped(Exception):
         self.reason = reason
 
 
+class BudgetExhausted(ServiceStopped):
+    "Anggaran permintaan per run habis; bukan kesalahan layanan, jadi breaker tidak dipasang."
+
+
 @dataclass(frozen=True)
 class HttpPolicy:
     """Kebijakan permintaan: retry/backoff, throttle antarpermintaan, dan anggaran per run.
@@ -167,6 +171,7 @@ class HttpGateway:
         self.stopped: dict[str, str] = {}
         self.requests = 0
         self.errors = 0
+        self.last_error: str | None = None
 
     @property
     def budget_exhausted(self) -> bool:
@@ -178,15 +183,18 @@ class HttpGateway:
         """GET ``url`` untuk ``service``; lihat docstring kelas untuk arti hasilnya."""
         if service in self.stopped:
             raise ServiceStopped(self.stopped[service])
+        if self.budget_exhausted:
+            raise BudgetExhausted(f"anggaran {self.policy.max_requests} permintaan per run habis")
         attempt = 0
         while True:
             self._throttle(service)
             self.requests += 1
             try:
                 response = client.get(url, params=params)
-            except httpx.RequestError:  # termasuk timeout
-                self.errors += 1
-                return FAILED
+            except httpx.TimeoutException:
+                return self._fail("timeout")
+            except httpx.RequestError as exc:
+                return self._fail(redact(str(exc)) or type(exc).__name__)
             status = response.status_code
             if status == 404:
                 return None
@@ -204,13 +212,11 @@ class HttpGateway:
                 self._sleep(self.retry_delay(response, attempt))
                 continue
             if status >= 400:
-                self.errors += 1
-                return FAILED
+                return self._fail(f"HTTP {status}")
             try:
                 return response.json()
             except ValueError:
-                self.errors += 1
-                return FAILED
+                return self._fail("respons bukan JSON")
 
     def retry_delay(self, response: httpx.Response, attempt: int) -> float:
         """Jeda sebelum retry ke-``attempt``: ``Retry-After`` bila ada, selain itu eksponensial."""
@@ -233,6 +239,11 @@ class HttpGateway:
                 if wait > 0:
                     self._sleep(wait)
             self._last_request[service] = self._clock()
+
+    def _fail(self, message: str) -> _Failed:
+        self.errors += 1
+        self.last_error = message
+        return FAILED
 
     def _stop(self, service: str, reason: str) -> NoReturn:
         self.stopped[service] = reason

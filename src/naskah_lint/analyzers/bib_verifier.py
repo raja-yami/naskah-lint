@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 import ssl
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
@@ -12,18 +14,21 @@ import httpx
 from rapidfuzz import fuzz
 
 from naskah_lint import net
+from naskah_lint.doi import normalize_doi
 from naskah_lint.models.schemas import Citation, Issue, IssueCategory, Severity
-from naskah_lint.storage.cache import (
-    LocalCache,
-    build_metadata_cache_key,
-    normalize_doi,
-)
+from naskah_lint.storage.cache import LocalCache, build_metadata_cache_key
 
 CROSSREF_API_BASE = "https://api.crossref.org/works"
 OPENALEX_API_BASE = "https://api.openalex.org/works"
 
 # Bawaan tanpa email; NASKAH_LINT_MAILTO (env) menambahkan "mailto:" saat klien dibuat.
 DEFAULT_USER_AGENT = net.user_agent()
+
+# Kebijakan HTTP (v0.3): 4 permintaan/detik/layanan di bawah batas publik Crossref dan OpenAlex.
+DEFAULT_MAX_REQUESTS = 300
+DEFAULT_MIN_INTERVAL = 0.25
+DEFAULT_MAX_RETRIES = 2
+RETRY_STATUSES = frozenset({429, 502, 503, 504})
 
 _TITLE_MIN_CANDIDATE_SCORE = 55.0
 _TITLE_MATCH_THRESHOLD = 75.0
@@ -45,6 +50,8 @@ class VerificationResult:
     cache_hits: int = 0
     network_queries: int = 0
     network_errors: int = 0
+    unverified: int = 0  # dihentikan breaker/anggaran (bagian dari network_errors)
+    budget_skipped: int = 0
 
 
 def _clean_text(text: str) -> str:
@@ -152,8 +159,48 @@ def _normalize_openalex_work(work: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+@dataclass
+class _Probe:
+    """Jawaban satu layanan: ``payload`` (found/not_found) atau ``error`` (belum terverifikasi)."""
+
+    payload: dict[str, Any] | None = None
+    error: str | None = None
+    stopped: bool = False  # True bila dihentikan breaker/anggaran, bukan galat sesaat
+
+    @property
+    def found(self) -> bool:
+        return self.payload is not None and self.payload.get("status") == "found"
+
+    @property
+    def not_found(self) -> bool:
+        return self.payload is not None and self.payload.get("status") == "not_found"
+
+
+def default_policy(
+    *,
+    max_requests: int | None = DEFAULT_MAX_REQUESTS,
+    min_interval: float = DEFAULT_MIN_INTERVAL,
+    max_retries: int = DEFAULT_MAX_RETRIES,
+) -> net.HttpPolicy:
+    """Kebijakan HTTP BibVerifier: retry 429/502/503/504, jitter, throttle, dan anggaran."""
+    return net.HttpPolicy(
+        max_retries=max(0, max_retries),
+        base_delay=1.0,
+        max_delay=30.0,
+        jitter=0.25,
+        min_interval=max(0.0, min_interval),
+        max_requests=max_requests,
+        retry_statuses=RETRY_STATUSES,
+    )
+
+
 class BibVerifier:
-    """Verifies DOI, title, author, and publication year via Crossref and OpenAlex."""
+    """Verifies DOI, title, author, and publication year via Crossref and OpenAlex.
+
+    Semua permintaan HTTP lewat ``net.HttpGateway`` (backoff, throttle, anggaran, dan circuit
+    breaker per layanan). Entri yang tidak sempat diverifikasi karena layanan dihentikan atau
+    anggaran habis dilaporkan sebagai ``BIB-000`` (INFO) dan tidak di-cache.
+    """
 
     def __init__(
         self,
@@ -161,12 +208,27 @@ class BibVerifier:
         client: httpx.Client | None = None,
         timeout: float = net.DEFAULT_TIMEOUT,
         user_agent: str | None = None,
+        *,
+        max_requests: int | None = DEFAULT_MAX_REQUESTS,
+        min_interval: float = DEFAULT_MIN_INTERVAL,
+        max_retries: int = DEFAULT_MAX_RETRIES,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.cache = cache if cache is not None else LocalCache()
         self._client = client
         self.timeout = timeout
         self.user_agent = user_agent or net.user_agent()
         self.last_notes: list[str] = []
+        self._policy = default_policy(
+            max_requests=max_requests, min_interval=min_interval, max_retries=max_retries
+        )
+        self._sleep = sleep
+        self._clock = clock
+        self._gateway = self._new_gateway()
+
+    def _new_gateway(self) -> net.HttpGateway:
+        return net.HttpGateway(self._policy, sleep=self._sleep, clock=self._clock)
 
     def verify_entries(
         self,
@@ -190,6 +252,7 @@ class BibVerifier:
             self.last_notes = []
             return result
 
+        self._gateway = self._new_gateway()  # anggaran dan breaker berlaku per run
         client = self._client
         owns_client = False
         if online and client is None:
@@ -203,10 +266,18 @@ class BibVerifier:
             if owns_client and client is not None:
                 client.close()
 
+        stopped = dict(self._gateway.stopped)
         if result.network_errors > 0:
             result.notes.append(
-                f"BibVerifier: {result.network_errors} entri gagal diverifikasi karena "
-                "kendala jaringan/timeout/rate-limit (tidak di-cache)."
+                f"BibVerifier: {result.network_errors} entri tidak terverifikasi karena "
+                "kendala jaringan/timeout/rate-limit/layanan dihentikan (tidak di-cache)."
+            )
+        for reason in stopped.values():
+            result.notes.append(f"BibVerifier: {reason}; sisa entri tidak dicek ke layanan itu.")
+        if result.budget_skipped:
+            result.notes.append(
+                f"BibVerifier: anggaran {self._policy.max_requests} permintaan per run habis; "
+                f"{result.budget_skipped} entri ditunda ke run berikutnya (hasil cache dipakai)."
             )
         if not online and result.checked_count < len(entries):
             skipped = len(entries) - result.checked_count
@@ -246,146 +317,172 @@ class BibVerifier:
         if not entry.doi and not entry.title and len(entry.raw_text.strip()) < 15:
             return
 
-        result.network_queries += 1
-        payload, error_msg = self._lookup_online(entry, client)
-        if error_msg is not None:
+        if self._gateway.budget_exhausted:
+            result.budget_skipped += 1
             result.network_errors += 1
+            result.unverified += 1
             result.issues.append(
-                Issue(
-                    rule_id="BIB-000",
-                    category=IssueCategory.BIB_VERIFICATION,
-                    severity=Severity.INFO,
-                    message=f"Gagal menghubungi API referensi untuk entri ini: {error_msg}",
-                    location=entry.location,
-                    excerpt=entry.raw_text[:160],
-                    suggestion="Periksa koneksi internet atau coba ulangi nanti.",
+                self._unverified_issue(
+                    entry,
+                    f"anggaran {self._policy.max_requests} permintaan per run habis",
+                    stopped=True,
                 )
             )
             return
 
-        if payload is not None:
-            self.cache.set_metadata(key, payload)
+        before = self._gateway.requests
+        probe = self._lookup_online(entry, client)
+        if self._gateway.requests > before:
+            result.network_queries += 1
+        if probe.error is not None:
+            result.network_errors += 1
+            if probe.stopped:
+                result.unverified += 1
+            result.issues.append(self._unverified_issue(entry, probe.error, stopped=probe.stopped))
+            return
+
+        if probe.payload is not None:
+            self.cache.set_metadata(key, probe.payload)
             result.checked_count += 1
-            result.issues.extend(self._compare_entry_with_metadata(entry, payload))
+            result.issues.extend(self._compare_entry_with_metadata(entry, probe.payload))
 
-    def _lookup_online(
-        self,
-        entry: Citation,
-        client: httpx.Client,
-    ) -> tuple[dict[str, Any] | None, str | None]:
-        """Query Crossref first, falling back to OpenAlex on miss or error."""
-        crossref_payload, crossref_err = self._query_crossref(entry, client)
-        if crossref_payload is not None and crossref_payload.get("status") == "found":
-            return crossref_payload, None
+    @staticmethod
+    def _unverified_issue(entry: Citation, reason: str, *, stopped: bool) -> Issue:
+        """BIB-000 (INFO) untuk entri yang tidak bisa diverifikasi; tidak pernah di-cache."""
+        if stopped:
+            message = f"Tidak terverifikasi: {reason}."
+            suggestion = (
+                "Layanan membatasi laju, menolak akses, atau anggaran run habis. Ulangi nanti "
+                "(hasil tidak disimpan di cache) atau periksa entri ini secara manual."
+            )
+        else:
+            message = f"Gagal menghubungi API referensi untuk entri ini: {reason}"
+            suggestion = "Periksa koneksi internet atau coba ulangi nanti."
+        return Issue(
+            rule_id="BIB-000",
+            category=IssueCategory.BIB_VERIFICATION,
+            severity=Severity.INFO,
+            message=message,
+            location=entry.location,
+            excerpt=entry.raw_text[:160],
+            suggestion=suggestion,
+        )
 
-        openalex_payload, openalex_err = self._query_openalex(entry, client)
-        if openalex_payload is not None and openalex_payload.get("status") == "found":
-            return openalex_payload, None
+    def _lookup_online(self, entry: Citation, client: httpx.Client) -> _Probe:
+        """Query Crossref first, falling back to OpenAlex on miss or error.
 
-        if crossref_err is not None and openalex_err is not None:
-            return None, f"Crossref ({crossref_err}); OpenAlex ({openalex_err})"
-        if crossref_err is not None and openalex_payload is None:
-            return None, crossref_err
-        if openalex_err is not None and crossref_payload is None:
-            return None, openalex_err
+        ``not_found`` hanya dikembalikan bila KEDUA layanan menjawab not_found. Bila salah satu
+        gagal atau dihentikan, hasilnya "tidak terverifikasi" (tidak boleh jadi "tidak ada").
+        """
+        crossref = self._query_crossref(entry, client)
+        if crossref.found:
+            return crossref
+        openalex = self._query_openalex(entry, client)
+        if openalex.found:
+            return openalex
 
-        return {
-            "status": "not_found",
-            "source": "crossref+openalex",
-            "queried_doi": normalize_doi(entry.doi) if entry.doi else None,
-        }, None
+        failed = [p for p in (crossref, openalex) if p.error is not None]
+        if failed:
+            return _Probe(
+                error="; ".join(str(p.error) for p in failed),
+                stopped=any(p.stopped for p in failed),
+            )
+        return _Probe(
+            payload={
+                "status": "not_found",
+                "source": "crossref+openalex",
+                "queried_doi": normalize_doi(entry.doi) if entry.doi else None,
+            }
+        )
 
-    def _query_crossref(
-        self,
-        entry: Citation,
-        client: httpx.Client,
-    ) -> tuple[dict[str, Any] | None, str | None]:
+    def _error_probe(self, service: str) -> _Probe:
+        return _Probe(error=f"{service}: {self._gateway.last_error or 'galat tak dikenal'}")
+
+    def _query_crossref(self, entry: Citation, client: httpx.Client) -> _Probe:
+        gateway = self._gateway
+        not_found = _Probe(payload={"status": "not_found", "source": "crossref"})
         try:
             if entry.doi:
                 doi = normalize_doi(entry.doi)
-                resp = client.get(
-                    f"{CROSSREF_API_BASE}/{quote(doi, safe='')}", params=net.crossref_params()
+                data = gateway.get_json(
+                    client,
+                    f"{CROSSREF_API_BASE}/{quote(doi, safe='')}",
+                    net.crossref_params(),
+                    "Crossref",
                 )
-                if resp.status_code == 404:
-                    return {"status": "not_found", "source": "crossref"}, None
-                if resp.status_code == 429 or resp.status_code >= 500:
-                    return None, f"HTTP {resp.status_code}"
-                resp.raise_for_status()
-                data = resp.json()
-                msg = data.get("message")
+                if data is None:
+                    return not_found
+                if data is net.FAILED:
+                    return self._error_probe("Crossref")
+                msg = data.get("message") if isinstance(data, dict) else None
                 if isinstance(msg, dict):
-                    return _normalize_crossref_work(msg), None
-                return {"status": "not_found", "source": "crossref"}, None
+                    return _Probe(payload=_normalize_crossref_work(msg))
+                return not_found
 
             query_text = self._build_search_query(entry)
             if not query_text:
-                return {"status": "not_found", "source": "crossref"}, None
-            resp = client.get(
+                return not_found
+            data = gateway.get_json(
+                client,
                 CROSSREF_API_BASE,
-                params={"query.bibliographic": query_text, "rows": 3, **net.crossref_params()},
+                {"query.bibliographic": query_text, "rows": "3", **net.crossref_params()},
+                "Crossref",
             )
-            if resp.status_code == 429 or resp.status_code >= 500:
-                return None, f"HTTP {resp.status_code}"
-            resp.raise_for_status()
-            data = resp.json()
-            items = data.get("message", {}).get("items", [])
+            if data is None:
+                return not_found
+            if data is net.FAILED:
+                return self._error_probe("Crossref")
+            message = data.get("message") if isinstance(data, dict) else None
+            items = message.get("items", []) if isinstance(message, dict) else []
             if not isinstance(items, list) or not items:
-                return {"status": "not_found", "source": "crossref"}, None
-
+                return not_found
             candidates = [_normalize_crossref_work(w) for w in items if isinstance(w, dict)]
             best = self._select_best_candidate(entry, candidates)
-            if best is None:
-                return {"status": "not_found", "source": "crossref"}, None
-            return best, None
-        except httpx.TimeoutException:
-            return None, "timeout"
-        except (httpx.RequestError, httpx.HTTPStatusError, ValueError) as exc:
-            return None, net.redact(str(exc))
+            return _Probe(payload=best) if best is not None else not_found
+        except net.ServiceStopped as stop:
+            return _Probe(error=stop.reason, stopped=True)
 
-    def _query_openalex(
-        self,
-        entry: Citation,
-        client: httpx.Client,
-    ) -> tuple[dict[str, Any] | None, str | None]:
+    def _query_openalex(self, entry: Citation, client: httpx.Client) -> _Probe:
+        gateway = self._gateway
+        not_found = _Probe(payload={"status": "not_found", "source": "openalex"})
         try:
             if entry.doi:
                 doi = normalize_doi(entry.doi)
-                url = f"{OPENALEX_API_BASE}/https://doi.org/{quote(doi, safe='')}"
-                resp = client.get(url, params=net.openalex_params())
-                if resp.status_code == 404:
-                    return {"status": "not_found", "source": "openalex"}, None
-                if resp.status_code == 429 or resp.status_code >= 500:
-                    return None, f"HTTP {resp.status_code}"
-                resp.raise_for_status()
-                data = resp.json()
+                data = gateway.get_json(
+                    client,
+                    f"{OPENALEX_API_BASE}/https://doi.org/{quote(doi, safe='')}",
+                    net.openalex_params(),
+                    "OpenAlex",
+                )
+                if data is None:
+                    return not_found
+                if data is net.FAILED:
+                    return self._error_probe("OpenAlex")
                 if isinstance(data, dict) and data.get("id"):
-                    return _normalize_openalex_work(data), None
-                return {"status": "not_found", "source": "openalex"}, None
+                    return _Probe(payload=_normalize_openalex_work(data))
+                return not_found
 
             query_text = self._build_search_query(entry)
             if not query_text:
-                return {"status": "not_found", "source": "openalex"}, None
-            resp = client.get(
+                return not_found
+            data = gateway.get_json(
+                client,
                 OPENALEX_API_BASE,
-                params={"search": query_text, "per-page": 3, **net.openalex_params()},
+                {"search": query_text, "per-page": "3", **net.openalex_params()},
+                "OpenAlex",
             )
-            if resp.status_code == 429 or resp.status_code >= 500:
-                return None, f"HTTP {resp.status_code}"
-            resp.raise_for_status()
-            data = resp.json()
-            items = data.get("results", [])
+            if data is None:
+                return not_found
+            if data is net.FAILED:
+                return self._error_probe("OpenAlex")
+            items = data.get("results", []) if isinstance(data, dict) else []
             if not isinstance(items, list) or not items:
-                return {"status": "not_found", "source": "openalex"}, None
-
+                return not_found
             candidates = [_normalize_openalex_work(w) for w in items if isinstance(w, dict)]
             best = self._select_best_candidate(entry, candidates)
-            if best is None:
-                return {"status": "not_found", "source": "openalex"}, None
-            return best, None
-        except httpx.TimeoutException:
-            return None, "timeout"
-        except (httpx.RequestError, httpx.HTTPStatusError, ValueError) as exc:
-            return None, net.redact(str(exc))
+            return _Probe(payload=best) if best is not None else not_found
+        except net.ServiceStopped as stop:
+            return _Probe(error=stop.reason, stopped=True)
 
     def _build_search_query(self, entry: Citation) -> str:
         parts: list[str] = []
@@ -444,11 +541,16 @@ class BibVerifier:
                         severity=Severity.ERROR,
                         message=(
                             f"DOI '{entry.doi}' tidak ditemukan di Crossref maupun OpenAlex "
-                            "(berpotensi sitasi fiktif atau salah ketik)."
+                            "(berpotensi sitasi fiktif, salah ketik, atau terdaftar di "
+                            "agensi DOI lain seperti DataCite)."
                         ),
                         location=entry.location,
                         excerpt=entry.raw_text[:160],
-                        suggestion="Periksa ulang nomor DOI pada artikel atau jurnal asli.",
+                        suggestion=(
+                            f"Periksa manual lewat https://doi.org/{entry.doi}. Bila halaman itu "
+                            "terbuka, DOI sah dan hanya tidak terindeks di dua layanan ini; "
+                            "jika tidak, periksa ulang nomor DOI pada artikel atau jurnal asli."
+                        ),
                         evidence={"doi": entry.doi},
                     )
                 )
