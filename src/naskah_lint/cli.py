@@ -112,6 +112,14 @@ def check(
         "--cache-db",
         help="Path file cache SQLite lokal.",
     ),
+    abstract_grounding: bool = typer.Option(
+        False,
+        "--abstract-grounding",
+        help=(
+            "[Kalibrasi, semua INFO] Aktifkan GROUND-002 untuk run ini tanpa mengubah profil. "
+            "Tanpa --online hanya memakai abstrak di cache lokal. Hanya entri ber-DOI."
+        ),
+    ),
     semantic: bool = typer.Option(
         False,
         "--semantic",
@@ -145,6 +153,7 @@ def check(
             lang,
             online=online,
             cache_db=cache_db,
+            abstract_grounding=abstract_grounding,
         )
     except FileNotFoundError as exc:
         available = ", ".join(list_profiles(resolve_rules_dir(rules_dir))) or "-"

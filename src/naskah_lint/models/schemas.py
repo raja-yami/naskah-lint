@@ -184,7 +184,7 @@ class AuditReport(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    tool_version: str = "0.2.0"
+    tool_version: str = "0.2.1"
     document_path: Path
     profile: str = "skripsi"
     generated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))

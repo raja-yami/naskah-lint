@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "naskah-lint"
-version = "0.2.0"
+version = "0.2.1"
 description = "Local-first academic writing quality linter and reference verification tool for Indonesian and English manuscripts."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -69,8 +69,9 @@ ui = [
 naskah-lint = "naskah_lint.cli:app"
 
 [project.urls]
-Homepage = "https://github.com/naskah-lint/naskah-lint"
-Issues = "https://github.com/naskah-lint/naskah-lint/issues"
+Homepage = "https://github.com/raja-yami/naskah-lint"
+Repository = "https://github.com/raja-yami/naskah-lint"
+Issues = "https://github.com/raja-yami/naskah-lint/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]

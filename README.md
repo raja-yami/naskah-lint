@@ -2,7 +2,7 @@
 
 **Linter kualitas tulisan akademik & alat verifikasi referensi lokal (*local-first*, open-source) untuk mahasiswa Indonesia (dukungan Bahasa Indonesia & Inggris).**
 
-> **Status Proyek Saat Ini (`v0.2b`, paket `0.2.0`):**
+> **Status Proyek Saat Ini (`v0.2b`, paket `0.2.1`):**
 > Pipeline audit **offline** maupun **verifikasi bibliografi online (`--online`)** sudah berjalan untuk berkas **`.md`**, **`.docx`**, dan **`.pdf`** berbasis teks: ekstraksi struktur & sitasi dasar (APA, Harvard, IEEE), **Anti-AI Slop Linter**, **sinkronisasi sitasi** dua arah, **verifikasi metadata daftar pustaka (`BibVerifier`)** ke Crossref & OpenAlex dengan **`LocalCache` SQLite** (`.naskah-lint/cache.sqlite3`), perintah `verify-refs --manuscript`, serta laporan **Terminal (`Rich`)**, **HTML mandiri**, dan **JSON**.
 >
 > **Baru di `v0.2a`: Audit Draf Mandiri.** Cukup satu file draf, **tanpa `./refs/` dan 100% offline**: `GROUND-001` menandai paragraf yang memuat klaim empiris atau rujukan studi tanpa sitasi in-text formal, dan `SIM-001` menandai paragraf yang hampir identik antar bagian. Keduanya berupa **petunjuk untuk ditinjau (bukan tuduhan)** dan umumnya berseverity `INFO`.
@@ -113,14 +113,14 @@ Mengapa demikian? Karena ada tiga kemampuan teknis yang dibutuhkan agar AI aman 
 
 ## 5. Panduan Langkah demi Langkah (Step-by-Step)
 
-> **Catatan Status Saat Ini:** Perintah `naskah-lint check` (untuk `.md`, `.docx`, dan `.pdf` berbasis teks, termasuk `--online` dengan cache SQLite lokal), `naskah-lint verify-refs --manuscript <file>`, `naskah-lint init`, `--help`, dan `--version` sudah berjalan. Audit draf mandiri (`GROUND-001`, `SIM-001`) sudah berjalan otomatis pada `check` sesuai profil. Pencocokan isi PDF di `--refs-dir` (`v0.3`), parser `.tex`, OCR untuk PDF scan, serta flag `--semantic` (`v0.3`) masih berupa stub/roadmap; `--refs-dir` saat ini diabaikan. Lihat [Roadmap](#8-roadmap-pengembangan--cara-berkontribusi).
+> **Catatan Status Saat Ini:** Perintah `naskah-lint check` (untuk `.md`, `.docx`, dan `.pdf` berbasis teks, termasuk `--online` dengan cache SQLite lokal), `naskah-lint verify-refs --manuscript <file>`, `naskah-lint init`, `--help`, dan `--version` sudah berjalan. Audit draf mandiri (`GROUND-001`, `SIM-001`) sudah berjalan otomatis pada `check` sesuai profil. `GROUND-002` bawaannya mati dan bisa dicoba per run dengan `--abstract-grounding` (tahap kalibrasi, semua `INFO`). Pencocokan isi PDF di `--refs-dir` (`v0.3`), parser `.tex`, OCR untuk PDF scan, serta flag `--semantic` (`v0.3`) masih berupa stub/roadmap; `--refs-dir` saat ini diabaikan. Lihat [Roadmap](#8-roadmap-pengembangan--cara-berkontribusi).
 
 ### Langkah 1: Persiapan & Instalasi
 
 Pastikan Python 3.11+ sudah terpasang (`python --version`), lalu clone repositori dan buat *virtual environment*:
 
 ```bash
-git clone https://github.com/naskah-lint/naskah-lint.git
+git clone https://github.com/raja-yami/naskah-lint.git
 cd naskah-lint
 
 # Buat dan aktifkan virtual environment
@@ -189,6 +189,12 @@ Untuk audit lengkap beserta verifikasi metadata DOI/judul/tahun/penulis ke Cross
 
 ```bash
 naskah-lint check draf_anda.docx --profile skripsi --online --html laporan_audit.html
+```
+
+Untuk mencoba `GROUND-002` (relevansi kalimat bersitasi terhadap abstrak sumber) pada satu run tanpa mengubah YAML profil, tambahkan `--abstract-grounding`. Fitur ini masih tahap kalibrasi: semua temuan `INFO`, dan hanya entri pustaka ber-DOI yang punya abstrak, sehingga naskah dengan rujukan tanpa DOI (umum pada jurnal Indonesia) hampir tidak menghasilkan temuan. Tanpa `--online`, hanya abstrak yang sudah ada di cache lokal yang dipakai dan tidak ada permintaan jaringan.
+
+```bash
+naskah-lint check draf_anda.docx --profile skripsi --online --abstract-grounding
 ```
 
 Untuk memeriksa daftar pustaka naskah secara terpisah (memakai cache lokal, atau tambahkan `--online` untuk kueri Crossref & OpenAlex):
@@ -295,6 +301,10 @@ naskah-lint check bab1_3_skripsi.docx --profile skripsi --html audit_skripsi.htm
   - **Langkah 4 (pengambilan abstrak, selesai):** `analyzers/abstract_fetcher.py` mengambil abstrak/`topics`/bahasa/`oa_url` dari OpenAlex `/works/doi:{doi}` (dengan `select=` minimal; abstrak disusun ulang dari `abstract_inverted_index`), fallback abstrak JATS Crossref, cache `work_abstracts` lebih dulu, deduplikasi, batas permintaan per run, backoff HTTP 429, dan 401/403/kuota habis sebagai catatan. Entri tanpa DOI hanya diproses bila verifikasi pustaka sebelumnya menyimpan kandidat berkeyakinan tinggi. Konfigurasi klien bersama (`net.py`): User-Agent tanpa email bawaan (alamat `maintainers@naskah-lint.org` yang tidak aktif dihapus), `NASKAH_LINT_MAILTO`, `OPENALEX_API_KEY`. Dipanggil oleh `GROUND-002` bila `checks.abstract_grounding` aktif.
   - **Langkah 5 (`GROUND-002`, selesai, semua `INFO`):** `GROUND-002` (opt-in `checks.abstract_grounding`, bawaan `false`): kalimat yang memuat sitasi dibandingkan dengan judul/abstrak/`topics` sumbernya (abstrak dari cache lokal; diambil dari OpenAlex/Crossref hanya dengan `--online`). Bila bahasa kalimat sama dengan bahasa abstrak, dipakai kemiripan leksikal TF-IDF; bila berbeda atau ragu, hanya penanda netral (angka, akronim, nama diri), dan tanpa penanda tidak ada temuan. **Semua temuan `INFO` di v0.2b**; kontradiksi angka (satuan sama, minimal dua istilah acuan sama, nilai berbeda, bahasa sama) hanya ditandai `evidence.numeric_conflict = true`. Teks abstrak tidak pernah masuk laporan. Dikalibrasi pada 12 jurnal korpus uji: temuan "kurang terkait" hanya untuk kalimat bersumber tunggal dengan skor < `abstract_grounding_min_score` (0,02) dan paling banyak `abstract_grounding_max_shared_terms` (1) istilah konten yang sama; batas `abstract_grounding_max_issues` (15) temuan per dokumen.
   - **Hasil pada 27 dokumen korpus uji pribadi (`--lang auto`):** total temuan offline 237 → 217 (`CITE-005` 41 → 16, `CITE-001` 62 → 65 karena sitasi di catatan kaki kini terbaca, `CITE-002` 66 → 68, `CITE-006` 2 → 1, `GROUND-001` 46 → 47); seluruh temuan sah yang dijaga tetap muncul dan tidak ada entri pustaka asli yang hilang. Dogfooding `GROUND-002` online pada 12 jurnal: 114 permintaan (hanya DOI), 80 abstrak didapat, 6 temuan `INFO` dari 115 kalimat bersitasi.
+- **v0.2.1 — Rilis perbaikan kecil (`Selesai`, paket `0.2.1`)**
+  - Flag CLI `check --abstract-grounding`: mengaktifkan `checks.abstract_grounding` (`GROUND-002`) untuk satu run tanpa mengubah YAML profil. Tanpa `--online` hanya memakai abstrak di cache lokal; laporan mencatat bahwa flag aktif dan apakah jaringan dipakai.
+  - URL repositori di `pyproject.toml` diperbaiki ke `github.com/raja-yami/naskah-lint`.
+  - Batasan `GROUND-002` dicatat lebih rinci di `docs/limitations.md`.
 - **v0.3 — `./refs/` Full-Text, Semantic Audit & Local Web UI (`Direncanakan`)**
   - Indeks PDF `./refs/*.pdf` (SQLite FTS5, dengan *fallback* bila FTS5 tidak tersedia), `SourceGroundingAnalyzer` (kutipan langsung, angka, rumus) dan `LocalSimilarityAnalyzer` (BM25/TF-IDF/fuzzy *patchwriting pre-check*), serta opsi unduh PDF Open Access legal dengan persetujuan eksplisit.
   - Implementasi `ClaimAuditor` (audit rangkuman/parafrase terhadap potongan PDF `./refs/` memakai Ollama lokal atau API BYOK opsional).

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import io
+import json
 import shutil
 from pathlib import Path
+from typing import Any
 
 import pytest
 from rich.console import Console
@@ -235,3 +237,68 @@ def test_uncertain_document_and_sentence_language_never_gets_lexical_score(rules
     issues, analyzer = _run(doc, rules=rules)
     assert issues == []
     assert analyzer.last_metrics["abstract_grounding_same_language"] == 0
+
+
+# ---- v0.2.1: flag CLI --abstract-grounding -------------------------------------------------
+
+_FLAG_BODY = (
+    "# T\n\n## Pembahasan\n\n"
+    "Students who read printed novels every evening report calmer dinners (Sari, 2020).\n\n" + BIB
+)
+
+
+def _flag_cli(tmp_path: Path, rules: Path, cache_db: Path, *extra: str) -> dict[str, Any]:
+    from typer.testing import CliRunner
+
+    from naskah_lint.cli import app
+
+    manuscript = tmp_path / "n.md"
+    manuscript.write_text(_FLAG_BODY, encoding="utf8")
+    out = tmp_path / "r.json"
+    result = CliRunner().invoke(
+        app,
+        [
+            "check", str(manuscript), "--profile", "skripsi", "--lang", "en",
+            "--rules-dir", str(rules), "--cache-db", str(cache_db), "--json", str(out), *extra,
+        ],
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    report: dict[str, Any] = json.loads(out.read_text(encoding="utf8"))
+    return report
+
+
+def test_cli_flag_enables_ground_002_without_touching_profile(rules: Path, tmp_path: Path) -> None:
+    profile_path = rules / "profiles" / "skripsi.yaml"
+    before = profile_path.read_bytes()
+    cache_db = tmp_path / "c.sqlite3"
+    LocalCache(cache_db).set_abstract(_record())
+
+    without = _flag_cli(tmp_path, rules, cache_db)
+    assert not [i for i in without["issues"] if i["rule_id"] == "GROUND-002"]
+
+    report = _flag_cli(tmp_path, rules, cache_db, "--abstract-grounding")
+    ground = [i for i in report["issues"] if i["rule_id"] == "GROUND-002"]
+    assert ground and {i["severity"] for i in ground} == {"info"}
+    assert report["metrics"]["abstract_network_requests"] == 0
+    assert any("--abstract-grounding" in n for n in report["notes"])
+    assert any("tanpa --online" in n for n in report["notes"])
+    assert profile_path.read_bytes() == before
+    assert load_profile("skripsi", rules).checks.get("abstract_grounding") is False
+
+
+def test_cli_flag_offline_with_empty_cache_is_safe(rules: Path, tmp_path: Path) -> None:
+    report = _flag_cli(tmp_path, rules, tmp_path / "kosong.sqlite3", "--abstract-grounding")
+    assert not [i for i in report["issues"] if i["rule_id"] == "GROUND-002"]
+    assert report["metrics"]["abstract_network_requests"] == 0
+    assert report["metrics"]["abstracts_available"] == 0
+    assert any("belum ada di cache lokal" in n for n in report["notes"])
+
+
+def test_cli_help_lists_abstract_grounding_flag() -> None:
+    from typer.testing import CliRunner
+
+    from naskah_lint.cli import app
+
+    result = CliRunner().invoke(app, ["check", "--help"], env={"COLUMNS": "200"})
+    assert result.exit_code == 0
+    assert "--abstract-grounding" in result.output

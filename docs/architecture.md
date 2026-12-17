@@ -27,9 +27,9 @@ Naskah (.md / .docx / .pdf) + rules/*.yaml    (.tex dan ./refs/*.pdf: roadmap)
         -> Terminal (Rich), HTML mandiri, JSON
 ```
 
-`pipeline.py` menyambungkan layer 1, 2, dan 4: `run_check(path, profile, rules_dir, language, online=..., cache_db=...)` memilih parser dari ekstensi, menjalankan analyzer yang diaktifkan profil (`checks:`), lalu mengembalikan `(Document, AuditReport)`. `cli.py` hanya memvalidasi argumen, memanggil `run_check`, dan memanggil reporter.
+`pipeline.py` menyambungkan layer 1, 2, dan 4: `run_check(path, profile, rules_dir, language, online=..., cache_db=..., abstract_grounding=...)` memilih parser dari ekstensi, menjalankan analyzer yang diaktifkan profil (`checks:`), lalu mengembalikan `(Document, AuditReport)`. `cli.py` hanya memvalidasi argumen, memanggil `run_check`, dan memanggil reporter.
 
-## Status modul (v0.2b, paket 0.2.0)
+## Status modul (v0.2b, paket 0.2.1)
 
 | Modul | Status | Catatan |
 | --- | --- | --- |
@@ -116,5 +116,5 @@ Dua analyzer ini hanya memerlukan satu file draf. Tidak ada akses `./refs/` dan 
 
 ## Rencana berikutnya
 
-- **v0.2b (selesai, paket 0.2.0):** abstrak/`topics` OpenAlex (fallback Crossref) untuk `GROUND-002` (opt-in `checks.abstract_grounding`; jaringan hanya dengan `--online`), `schema_meta` dan tabel `work_abstracts` di `cache.py`, *language guardrail*, semua temuan `INFO`.
+- **v0.2b (selesai, paket 0.2.0):** abstrak/`topics` OpenAlex (fallback Crossref) untuk `GROUND-002` (opt-in `checks.abstract_grounding` atau flag CLI `--abstract-grounding` sejak 0.2.1; jaringan hanya dengan `--online`), `schema_meta` dan tabel `work_abstracts` di `cache.py`, *language guardrail*, semua temuan `INFO`.
 - **v0.3:** indeks PDF `./refs/` dengan SQLite FTS5 (dan *fallback*) beserta tabel `source_docs`/`source_chunks`, `source_grounding`, `similarity` terhadap PDF, `claim_auditor`, dan kalibrasi lanjutan `GROUND-002`.

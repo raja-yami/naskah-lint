@@ -53,8 +53,14 @@ def run_check(
     *,
     online: bool = False,
     cache_db: Path = DEFAULT_CACHE_PATH,
+    abstract_grounding: bool = False,
 ) -> tuple[Document, AuditReport]:
-    """Parse `path` and run all implemented analyzers for the given profile."""
+    """Parse `path` and run all implemented analyzers for the given profile.
+
+    ``abstract_grounding=True`` mengaktifkan ``checks.abstract_grounding`` (GROUND-002) untuk
+    run ini saja; berkas YAML profil tidak diubah. Tanpa ``online`` hanya abstrak yang sudah
+    ada di cache lokal yang dipakai, dan tidak ada permintaan jaringan.
+    """
     rules = resolve_rules_dir(rules_dir)
     config = load_profile(profile, rules)
     document = select_parser(path).parse(path, language)
@@ -62,6 +68,17 @@ def run_check(
     issues: list[Issue] = []
     notes: list[str] = []
     metrics: dict[str, Any] = {}
+    if abstract_grounding:
+        config.checks["abstract_grounding"] = True
+        notes.append(
+            "GROUND-002 diaktifkan lewat --abstract-grounding untuk run ini (profil tidak "
+            "diubah). Tahap kalibrasi: semua temuan INFO; hanya entri ber-DOI yang punya abstrak."
+        )
+        if not online:
+            notes.append(
+                "GROUND-002 tanpa --online: hanya abstrak yang sudah ada di cache lokal yang "
+                "dipakai; tidak ada permintaan jaringan."
+            )
     # "auto": pakai bahasa yang terdeteksi parser (aturan ID-* tidak jalan pada naskah Inggris);
     # bila detektor ragu, tetap "auto" (semua aturan bahasa, perilaku lama).
     if language in {"auto", ""} and document.language in {"id", "en"}:
@@ -111,11 +128,11 @@ def run_check(
             ),
         )
         fetched = fetcher.fetch(document.bibliography_entries, online=online)
-        abstract_grounding = AbstractGroundingAnalyzer()
-        issues.extend(abstract_grounding.analyze(document, config, fetched.abstracts))
+        grounding_analyzer = AbstractGroundingAnalyzer()
+        issues.extend(grounding_analyzer.analyze(document, config, fetched.abstracts))
         notes.extend(fetched.notes)
-        notes.extend(abstract_grounding.last_notes)
-        metrics.update(abstract_grounding.last_metrics)
+        notes.extend(grounding_analyzer.last_notes)
+        metrics.update(grounding_analyzer.last_metrics)
         metrics["abstracts_available"] = sum(1 for r in fetched.abstracts.values() if r.abstract)
         metrics["abstracts_unavailable"] = fetched.unavailable
         metrics["abstract_cache_hits"] = fetched.cache_hits
