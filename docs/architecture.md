@@ -71,7 +71,7 @@ Naskah (.md / .docx / .pdf) + rules/*.yaml    (.tex dan ./refs/*.pdf: roadmap)
 
 ## Cara aturan YAML dibaca
 
-`SlopLinter.load_rules()` memuat `enabled_rule_files` dari profil. Bila `--lang id|en` diberikan, hanya file berbahasa itu yang dipakai; `auto` memakai semuanya. Ambang profil menimpa nilai bawaan aturan untuk `min_sentence_burstiness_std` dan `max_rigid_transition_ratio`.
+`SlopLinter.load_rules()` memuat `enabled_rule_files` dari profil. Bila `--lang id|en` diberikan, hanya file berbahasa itu yang dipakai. Pada `auto`, `run_check()` memakai `Document.language` hasil `langdetect` (`id` atau `en`) bila yakin, sehingga aturan `ID-*` tidak jalan pada naskah Inggris; bila detektor ragu (`auto`), semua file bahasa dipakai. Ambang profil menimpa nilai bawaan aturan untuk `min_sentence_burstiness_std` dan `max_rigid_transition_ratio`.
 
 Audit draf mandiri memakai daftar terpisah, `grounding_rule_files`, yang dimuat oleh `load_grounding_patterns()` dengan filter bahasa yang sama. Pemisahan ini mencegah `SlopLinter` memuat pola grounding sebagai aturan slop. Detail skema kedua jenis file ada di [writing-rules.md](writing-rules.md).
 
