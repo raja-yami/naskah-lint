@@ -20,7 +20,7 @@ Naskah (.md / .docx / .pdf) + rules/*.yaml    (.tex dan ./refs/*.pdf: roadmap)
         -> menghasilkan daftar Issue
                         |
                         v
-        [ Layer 3: Storage (storage/) ]          (aktif: LocalCache metadata_cache untuk bib_verifier)
+        [ Layer 3: Storage (storage/) ]          (aktif: LocalCache, schema_meta v2: metadata_cache + work_abstracts)
                         |
                         v
         [ Layer 4: Reporters (reporters/) ]
@@ -53,7 +53,7 @@ Naskah (.md / .docx / .pdf) + rules/*.yaml    (.tex dan ./refs/*.pdf: roadmap)
 | `analyzers/bib_verifier.py` | Aktif | `BIB-000`–`BIB-004`. Crossref lebih dulu, OpenAlex hanya sebagai fallback. Yang disimpan hanya `title`, `authors`, `year`, `doi` (belum ada abstrak). Jaringan hanya dengan `--online`. |
 | `analyzers/source_grounding.py`, `similarity.py` | Stub | Terhadap PDF di `./refs/`, roadmap v0.3. |
 | `analyzers/claim_auditor.py` | Stub | Roadmap v0.3. |
-| `storage/cache.py` | Aktif | `LocalCache` SQLite dengan satu tabel `metadata_cache` (TTL 7 hari). Belum ada `schema_meta` maupun FTS5 (direncanakan v0.2b dan v0.3). |
+| `storage/cache.py` | Aktif | `LocalCache` SQLite berversi lewat `schema_meta` dengan migrasi bertahap dan idempoten (berkas lama tanpa `schema_meta` dinaikkan tanpa menyentuh datanya; versi lebih baru tidak pernah diturunkan). v1: `metadata_cache` (TTL 7 hari). v2: `work_abstracts` (kunci DOI ternormalisasi atau OpenAlex ID; judul, abstrak, bahasa, topics JSON, `oa_url`, sumber, `fetched_at`, `expires_at`; TTL bawaan 30 hari, bisa diatur; abstrak boleh kosong untuk mencatat "tidak tersedia"). Tabel `source_docs`/`source_chunks` dan FTS5 untuk `./refs/` belum ada (v0.3). |
 | `reporters/terminal.py`, `html_report.py`, `json_report.py` | Aktif | HTML satu file, CSS inline, tanpa CDN dan tanpa JavaScript. |
 
 ## Alur data dan kontrak lokasi
@@ -113,5 +113,5 @@ Dua analyzer ini hanya memerlukan satu file draf. Tidak ada akses `./refs/` dan 
 
 ## Rencana berikutnya
 
-- **v0.2b:** abstrak/`topics` OpenAlex untuk `GROUND-002` (opt-in `--online`), `schema_meta` dan tabel `source_docs`/`source_chunks` di `cache.py` (tanpa FTS5), dengan *language guardrail*.
+- **v0.2b:** abstrak/`topics` OpenAlex untuk `GROUND-002` (opt-in `--online`), `schema_meta` dan tabel `work_abstracts` di `cache.py`, dengan *language guardrail*. Tabel `source_docs`/`source_chunks` (indeks `./refs/`) ditunda ke v0.3.
 - **v0.3:** indeks PDF `./refs/` dengan SQLite FTS5 (dan *fallback*), `source_grounding`, `similarity` terhadap PDF, `claim_auditor`.
