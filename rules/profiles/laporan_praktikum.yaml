@@ -47,6 +47,7 @@ duplication_exempt_sections:
   - '\balat\s+(?:dan|&)\s+bahan\b'
   - '\blangkah\s+kerja\b'
   - '\bcara\s+kerja\b'
+  - '\blampiran\b'
 
 thresholds:
   min_sentence_burstiness_std: 3.5

@@ -95,7 +95,8 @@ Dua analyzer ini hanya memerlukan satu file draf. Tidak ada akses `./refs/` dan 
 3. Indeks terbalik n-gram menghasilkan pasangan kandidat dalam waktu linier. N-gram yang muncul di lebih dari 10 paragraf dianggap frasa baku.
 4. Pasangan lolos bila tumpang tindih n-gram minimal `internal_dup_min_overlap` (default 0,5), ada kalimat berpasangan dengan `fuzz.ratio` >= 92, dan total kata pada kalimat yang cocok minimal `internal_dup_min_shared_words` (default 24).
 5. Satu isu per pasangan paragraf. `INFO` sebagai dasar, `WARNING` bila tumpang tindih >= `internal_dup_warning` (default 0,8) dan minimal dua kalimat cocok.
-6. Pasangan dilewati bila salah satu paragrafnya berada di bagian `duplication_exempt_sections`.
+6. Pasangan dilewati bila salah satu paragrafnya berada di bagian `duplication_exempt_sections` (profil `laporan_praktikum` kini juga mengecualikan `lampiran`).
+7. Sebelum dibandingkan, teks dari label legenda (`Keterangan:`, `Sumber:`, `Catatan:`, `Note:`, `Source:`) di awal paragraf atau awal kalimat dibuang sampai akhir paragraf.
 
 ## Prinsip Desain
 

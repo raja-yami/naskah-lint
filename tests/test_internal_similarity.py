@@ -188,3 +188,54 @@ def test_bibliography_and_quotes_are_skipped(rules_dir: Path) -> None:
     )
     source_bib = f"# Daftar Pustaka\n\n{bib_entry}\n\n{bib_entry}\n"
     assert analyze(source_bib, rules_dir)[0] == []
+
+
+# ---- v0.2a.1 Tahap 2 / Langkah 3: legenda tabel dan lampiran -----------------------------
+
+LEGEND = (
+    "Keterangan: Nilai rata-rata dari tiga kali ulangan pengukuran pada suhu ruang dengan "
+    "simpangan baku yang dicantumkan dalam kurung di setiap kolom pengamatan tabel ini."
+)
+
+
+def test_repeated_legend_blocks_are_not_flagged(rules_dir: Path) -> None:
+    source = (
+        "# Hasil\n\nParagraf pembuka yang berbeda isinya untuk tabel pertama.\n\n"
+        f"{LEGEND}\n\n# Pembahasan\n\nParagraf lain yang berbeda untuk tabel kedua.\n\n{LEGEND}\n"
+    )
+    issues, _ = analyze(source, rules_dir)
+    assert sim(issues) == []
+
+
+def test_legend_after_label_in_same_paragraph_is_cut_but_prose_before_it_still_counts(
+    rules_dir: Path,
+) -> None:
+    source = (
+        f"# Pendahuluan\n\n{THREE_SENTENCES} {LEGEND}\n\n# Pembahasan\n\n"
+        f"Paragraf lain yang berbeda isinya sama sekali.\n\n{THREE_SENTENCES} Sumber: {LEGEND}\n"
+    )
+    issues, _ = analyze(source, rules_dir)
+    found = sim(issues)
+    # Duplikasi isi sungguhan tetap terdeteksi; legendanya tidak ikut dihitung.
+    assert len(found) == 1
+    assert found[0].evidence["matched_sentences"] == 3
+
+
+def test_legend_label_inside_a_sentence_is_not_cut(rules_dir: Path) -> None:
+    source = (
+        f"# A\n\nSebagai catatan: {THREE_SENTENCES}\n\n# B\n\nParagraf berbeda sama sekali.\n\n"
+        f"Sebagai catatan: {THREE_SENTENCES}\n"
+    )
+    issues, _ = analyze(source, rules_dir)
+    assert len(sim(issues)) == 1
+
+
+def test_lampiran_is_exempt_in_laporan_praktikum_but_not_in_skripsi(rules_dir: Path) -> None:
+    source = (
+        f"# Pembahasan\n\n{THREE_SENTENCES}\n\n# Lampiran\n\n{THREE_SENTENCES}\n\n"
+        f"## Lampiran 1\n\n{THREE_SENTENCES}\n"
+    )
+    lap, _ = analyze(source, rules_dir, "laporan_praktikum")
+    assert sim(lap) == []
+    skripsi, _ = analyze(source, rules_dir, "skripsi")
+    assert len(sim(skripsi)) >= 1

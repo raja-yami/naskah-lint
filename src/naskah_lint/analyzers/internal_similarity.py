@@ -27,6 +27,12 @@ from naskah_lint.textutils import count_words, split_sentences
 RULE_ID = "SIM-001"
 _NON_WORD = re.compile(r"[^\w\s]|_", re.UNICODE)
 _CAPTION = re.compile(r"^\s*(?:gambar|tabel|grafik|figure|fig\.|table)\s+\d", re.IGNORECASE)
+# Blok legenda tabel/gambar ("Keterangan: ...", "Sumber: ...", "Catatan: ...") berulang antar
+# tabel dan bukan duplikasi isi. Dibuang dari label sampai akhir paragraf.
+_LEGEND = re.compile(
+    r"(?:^|(?<=[.!?]\s))\s*(?:keterangan|sumber|catatan|note|source)\s*:.*\Z",
+    re.IGNORECASE | re.DOTALL,
+)
 _SENTENCE_RATIO = 92.0
 _MAX_PARAGRAPHS_PER_NGRAM = 10  # n-gram yang muncul di banyak paragraf = frasa baku
 
@@ -54,8 +60,10 @@ class InternalDuplicationAnalyzer:
       yang cocok, sehingga satu kalimat templat pendek tidak cukup.
     - Pola hipotesis/rumusan paralel (H1:, Ho:, ...) dan frasa baku dari YAML
       (`kind: similarity_ignore`) dibuang sebelum perbandingan.
-    - Paragraf di bagian yang dikecualikan profil (Abstrak/Kesimpulan, Prosedur pada
-      laporan praktikum) dilewati, termasuk subbab di bawahnya.
+    - Paragraf di bagian yang dikecualikan profil (Abstrak/Kesimpulan, Prosedur dan Lampiran
+      pada laporan praktikum) dilewati, termasuk subbab di bawahnya.
+    - Blok legenda ("Keterangan:", "Sumber:", "Catatan:") dibuang dari label sampai akhir
+      paragraf karena legenda yang sama memang berulang di tiap tabel/gambar.
     """
 
     def __init__(self, patterns: list[GroundingPattern]) -> None:
@@ -132,7 +140,7 @@ class InternalDuplicationAnalyzer:
     # ---- internals --------------------------------------------------------------------
 
     def _build_unit(self, paragraph: Paragraph, n: int, min_sentence_words: int) -> _Unit:
-        text = paragraph.text
+        text = _LEGEND.sub("", paragraph.text)
         for rx in self._ignore:
             text = rx.sub(" ", text)
         sentences: list[str] = []
