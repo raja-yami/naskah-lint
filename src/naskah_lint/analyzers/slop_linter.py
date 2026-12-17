@@ -15,6 +15,7 @@ from naskah_lint.models.schemas import (
     Paragraph,
     SourceLocation,
 )
+from naskah_lint.parsers.base import PREAMBLE_TITLE
 from naskah_lint.textutils import (
     count_words,
     make_excerpt,
@@ -23,6 +24,23 @@ from naskah_lint.textutils import (
 )
 
 _QUOTED = re.compile(r"\u201c[^\u201d]{3,}\u201d|\"[^\"]{3,}\"")
+# Butir daftar (bullet/penomoran) bukan prosa; kalimatnya tidak ikut statistik burstiness.
+_LIST_ITEM = re.compile(
+    r"^\s*(?:[-*\u2022\u25aa\u25cf\u25e6\u2013]|\(?\d{1,3}[.)]|\(?[a-zA-Z][.)]|\([ivxIVX]+\))\s+"
+)
+MIN_BURSTINESS_WORDS = 4
+"""Kalimat lebih pendek dari ini (judul tabel, label, sisa potongan) tidak dihitung."""
+_MIN_ALPHA_RATIO = 0.55
+"""Kalimat dengan huruf < 55% dari karakter non-spasi dianggap rumus/simbol."""
+
+
+def _is_burstiness_prose(sentence: str) -> bool:
+    """False for equation text, corrupt PDF glyphs "(cid:..)", and very short fragments."""
+    if "(cid:" in sentence or count_words(sentence) < MIN_BURSTINESS_WORDS:
+        return False
+    compact = re.sub(r"\s+", "", sentence)
+    letters = sum(1 for ch in compact if ch.isalpha())
+    return bool(compact) and letters / len(compact) >= _MIN_ALPHA_RATIO
 
 
 class SlopLinter:
@@ -81,7 +99,7 @@ class SlopLinter:
 
     def compute_metrics(self, document: Document) -> dict[str, Any]:
         """Sentence-length statistics (burstiness) for the document and each section."""
-        by_section = self._sentences_by_section(document)
+        by_section = self._sentences_by_section(document, burstiness=True)
         all_sentences = [s for _title, sentences in by_section for _p, s in sentences]
         return {
             "sentence_length": {
@@ -108,12 +126,25 @@ class SlopLinter:
         ]
 
     def _sentences_by_section(
-        self, document: Document
+        self, document: Document, *, burstiness: bool = False
     ) -> list[tuple[str, list[tuple[Paragraph, str]]]]:
+        """Group sentences by section.
+
+        Dengan ``burstiness=True`` butir daftar, teks sampul (bagian pembuka sebelum heading
+        pertama), rumus/simbol, "(cid:...)", dan kalimat < 4 kata dibuang dari statistik.
+        """
+        has_headings = any(p.is_heading for p in document.paragraphs)
         grouped: dict[str, list[tuple[Paragraph, str]]] = {}
         for paragraph in self._prose_paragraphs(document):
+            if burstiness and (
+                (has_headings and paragraph.section == PREAMBLE_TITLE)
+                or _LIST_ITEM.match(paragraph.text)
+            ):
+                continue
             title = paragraph.section or "(Tanpa bagian)"
             for sentence in split_sentences(paragraph.text):
+                if burstiness and not _is_burstiness_prose(sentence):
+                    continue
                 grouped.setdefault(title, []).append((paragraph, sentence))
         return list(grouped.items())
 
@@ -352,7 +383,7 @@ class SlopLinter:
         threshold = float(
             profile.thresholds.get("min_sentence_burstiness_std", rule.min_std_dev_words or 0.0)
         )
-        by_section = self._sentences_by_section(document)
+        by_section = self._sentences_by_section(document, burstiness=True)
 
         scopes: list[tuple[str, list[tuple[Paragraph, str]]]] = [
             (title, sentences) for title, sentences in by_section if len(sentences) >= min_sentences

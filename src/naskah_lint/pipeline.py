@@ -59,6 +59,14 @@ def run_check(
     issues: list[Issue] = []
     notes: list[str] = []
     metrics: dict[str, Any] = {}
+    # "auto": pakai bahasa yang terdeteksi parser (aturan ID-* tidak jalan pada naskah Inggris);
+    # bila detektor ragu, tetap "auto" (semua aturan bahasa, perilaku lama).
+    if language in {"auto", ""} and document.language in {"id", "en"}:
+        language = document.language
+        notes.append(
+            f"Bahasa naskah terdeteksi otomatis: {language}. "
+            "Gunakan --lang untuk menimpa deteksi ini."
+        )
 
     if config.checks.get("slop_linter", True):
         linter = SlopLinter(rules)

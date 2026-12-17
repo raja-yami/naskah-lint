@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from naskah_lint.langdetect import AUTO, detect_language
 from naskah_lint.models.schemas import Document, DocumentFormat, Paragraph, Section
 from naskah_lint.parsers.citation_extractor import CitationExtractor, find_bibliography_indices
 
@@ -126,6 +127,14 @@ def assemble_document(
             ),
         }
     )
+
+    if language == AUTO:
+        # Isi naskah saja (tanpa heading dan daftar pustaka); "auto" tetap bila ragu.
+        prose = " ".join(
+            p.text for p in paragraphs if not p.is_heading and p.index not in bib_indices
+        )
+        language = detect_language(prose)
+        meta["language_detected"] = language
 
     if title is None:
         title = next(

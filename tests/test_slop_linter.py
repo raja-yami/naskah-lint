@@ -195,3 +195,67 @@ def test_indonesian_ai_slop_phrases_and_consecutive_enumeration(rules_dir: Path)
         i.rule_id == "ID-TRANS-002" and i.evidence.get("kind") == "consecutive_paragraphs"
         for i in issues
     )
+
+
+# ---- v0.2a.1 Tahap 2 / Langkah 2: penyaringan statistik burstiness -----------------------
+
+
+def _doc(items: list[tuple[str, str]], headings: bool = True) -> Document:
+    from naskah_lint.models.schemas import Paragraph
+
+    paragraphs = []
+    for i, (section, text) in enumerate(items):
+        paragraphs.append(Paragraph(index=i, text=text, section=section))
+    if headings:
+        paragraphs.insert(0, Paragraph(index=0, text="Bab", section="Bab", is_heading=True))
+        paragraphs = [p.model_copy(update={"index": n}) for n, p in enumerate(paragraphs)]
+    return Document(path=Path("x.md"), format=DocumentFormat.MARKDOWN, paragraphs=paragraphs)
+
+
+def _sentence_total(doc: Document, rules_dir: Path) -> int:
+    metrics = SlopLinter(rules_dir).compute_metrics(doc)["sentence_length"]
+    return int(metrics["document"]["sentences"])
+
+
+GOOD = "Kalimat ini cukup panjang untuk dihitung dalam statistik."
+
+
+def test_burstiness_ignores_cover_preamble_when_headings_exist(rules_dir: Path) -> None:
+    doc = _doc([("(Pembuka)", GOOD), ("Bab", GOOD)])
+    assert _sentence_total(doc, rules_dir) == 1
+
+
+def test_burstiness_keeps_preamble_when_document_has_no_headings(rules_dir: Path) -> None:
+    doc = _doc([("(Pembuka)", GOOD), ("(Pembuka)", GOOD)], headings=False)
+    assert _sentence_total(doc, rules_dir) == 2
+
+
+def test_burstiness_ignores_list_items(rules_dir: Path) -> None:
+    doc = _doc(
+        [
+            ("Bab", "- Butir daftar bullet yang cukup panjang untuk dihitung."),
+            ("Bab", "1. Butir daftar bernomor yang cukup panjang untuk dihitung."),
+            ("Bab", "(a) Butir daftar huruf yang cukup panjang untuk dihitung."),
+            ("Bab", GOOD),
+        ]
+    )
+    assert _sentence_total(doc, rules_dir) == 1
+
+
+def test_burstiness_ignores_short_fragments_equations_and_cid(rules_dir: Path) -> None:
+    doc = _doc(
+        [
+            ("Bab", "Ya. Tidak. Baik sekali."),
+            ("Bab", "P = k [A]^2 [B] / (1 + K [C]) + 0.5 * 12.3 = 4.5 (cid:12)(cid:3)"),
+            ("Bab", "Nilai y = 2x^2 + 3x - 5 = 0 dengan x1 = 1.5 dan x2 = -2.5"),
+            ("Bab", GOOD),
+        ]
+    )
+    assert _sentence_total(doc, rules_dir) == 1
+
+
+def test_cover_text_no_longer_triggers_id_fmt_003(rules_dir: Path) -> None:
+    uniform_cover = " ".join(f"Baris sampul nomor {w} dengan panjang sama." for w in "abcdefghij")
+    text = f"{uniform_cover}\n\n# Pendahuluan\n\nKalimat pendek ini cukup. {GOOD} Sudah.\n"
+    issues = lint(text, rules_dir)
+    assert not [i for i in issues if i.rule_id == "ID-FMT-003"]
