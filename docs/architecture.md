@@ -3,7 +3,7 @@
 `naskah-lint` memakai arsitektur **4-layer pipeline** agar setiap tahap pemrosesan naskah terpisah, mudah diuji, dan 100% lokal secara bawaan (*local-first*).
 
 ```text
-Naskah (.md / .docx) + rules/*.yaml           (.pdf, .tex, ./refs/*.pdf: roadmap)
+Naskah (.md / .docx / .pdf) + rules/*.yaml    (.tex, ./refs/*.pdf: roadmap)
                         |
                         v
         [ Layer 1: Parsers (parsers/) ]
@@ -38,7 +38,8 @@ Naskah (.md / .docx) + rules/*.yaml           (.pdf, .tex, ./refs/*.pdf: roadmap
 | `parsers/markdown_parser.py` | Aktif | `.md`: heading, paragraf, daftar, blockquote, persamaan `$$`, front matter/kode/tabel dilewati. |
 | `parsers/docx_parser.py` | Aktif (best-effort) | Heading dari style, kutipan blok dari style `Quote`, persamaan OMML dicatat; tabel dilewati. |
 | `parsers/citation_extractor.py` | Aktif (heuristik) | In-text APA/Harvard/IEEE dan entri daftar pustaka. |
-| `parsers/pdf_parser.py`, `latex_parser.py` | Stub | Memunculkan `NotImplementedError`; CLI memberi pesan jujur. |
+| `parsers/pdf_parser.py` | Aktif (best-effort) | Ekstraksi per halaman via `pdfplumber` (MIT), urutan baca 2-kolom *best-effort*, pembersihan *running header/footer*, *de-hyphenation*, dan peringatan aman untuk PDF scan (tanpa OCR). |
+| `parsers/latex_parser.py` | Stub | Memunculkan `NotImplementedError`; CLI memberi pesan jujur. |
 | `analyzers/slop_linter.py` | Aktif | Frasa, regex, klaster transisi, burstiness, metrik per bagian. |
 | `analyzers/citation_sync.py` | Aktif | Sitasi yatim dua arah, duplikat, gaya tidak cocok. |
 | `analyzers/bib_verifier.py`, `source_grounding.py`, `similarity.py`, `claim_auditor.py` | Stub | Tahap B (bib_verifier), v0.2, v0.3. |
@@ -49,7 +50,7 @@ Naskah (.md / .docx) + rules/*.yaml           (.pdf, .tex, ./refs/*.pdf: roadmap
 
 - Parser menghasilkan `Block` (heading, paragraf, quote, equation). `assemble_document()` membentuk `Section`, `Paragraph`, dan mengisi `Document.metadata`:
   - `paragraph_lines`: nomor baris awal tiap paragraf.
-  - `line_numbers_are_source`: `True` untuk Markdown. Untuk `.docx` nilainya `False`, sehingga laporan memakai "paragraf N" dan bukan nomor baris palsu.
+  - `line_numbers_are_source`: `True` untuk Markdown. Untuk `.docx` dan `.pdf` nilainya `False`, sehingga laporan memakai "paragraf N" (dan `hlm. N` untuk PDF) dan bukan nomor baris palsu.
   - `bibliography_paragraph_indices`, `bibliography_heading_index`, `equations`, `parse_warnings`.
 - Bagian daftar pustaka dikenali dari heading `Daftar Pustaka` / `Referensi` / `References` / `Bibliography` (atau baris pendek berjudul sama bila file tidak memakai style heading). Bagian ini dikecualikan dari pemeriksaan prosa dan sitasi in-text.
 - Kunci pencocokan sitasi: nama belakang penulis pertama + tahun (`sari2020`) atau nomor untuk IEEE (`3`).

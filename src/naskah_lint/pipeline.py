@@ -35,8 +35,8 @@ def select_parser(path: Path) -> BaseParser:
         if parser.can_parse(path):
             return parser
     raise UnsupportedFormatError(
-        f"Format '{path.suffix or path.name}' tidak dikenali. Didukung: .md, .docx "
-        "(.pdf dan .tex masih roadmap)."
+        f"Format '{path.suffix or path.name}' tidak dikenali. Didukung: .md, .docx, .pdf "
+        "(.tex masih roadmap)."
     )
 
 

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 import pytest
+from pypdf import PdfWriter
 
 from naskah_lint.models.schemas import DocumentFormat
 from naskah_lint.parsers.docx_parser import DocxParser
@@ -23,9 +25,7 @@ def test_can_parse_extensions() -> None:
     assert MarkdownParser().supported_format == DocumentFormat.MARKDOWN
 
 
-def test_pdf_and_latex_are_still_stubs() -> None:
-    with pytest.raises(NotImplementedError):
-        PdfParser().parse(Path("x.pdf"))
+def test_latex_is_still_stub() -> None:
     with pytest.raises(NotImplementedError):
         LatexParser().parse(Path("x.tex"))
 
@@ -118,3 +118,149 @@ def test_docx_parser_rejects_corrupt_file(tmp_path: Path) -> None:
     bad.write_bytes(b"bukan zip")
     with pytest.raises(ValueError, match="Gagal membuka"):
         DocxParser().parse(bad)
+
+
+def _fake_pdf_page(words: list[dict[str, object]], width: float = 595.0, height: float = 842.0) -> MagicMock:
+    page = MagicMock()
+    page.width = width
+    page.height = height
+    page.extract_words.return_value = words
+    return page
+
+
+def _mock_pdfplumber(pages: list[MagicMock]) -> MagicMock:
+    cm = MagicMock()
+    pdf_obj = MagicMock()
+    pdf_obj.pages = pages
+    cm.__enter__.return_value = pdf_obj
+    cm.__exit__.return_value = False
+    return cm
+
+
+def _word(text: str, x0: float, x1: float, top: float, bottom: float | None = None) -> dict[str, object]:
+    return {
+        "text": text,
+        "x0": x0,
+        "x1": x1,
+        "top": top,
+        "bottom": bottom if bottom is not None else top + 10.0,
+    }
+
+
+def test_pdf_parser_single_column_and_dehyphenation(tmp_path: Path) -> None:
+    words = [
+        _word("1.", 72, 85, 100),
+        _word("Pendahuluan", 90, 175, 100),
+        _word("Penelitian", 72, 130, 125),
+        _word("pengem-", 135, 185, 125),
+        _word("bangan", 72, 120, 139),
+        _word("sistem", 125, 170, 139),
+        _word("(Sari,", 175, 210, 139),
+        _word("2020).", 215, 250, 139),
+        _word("Daftar", 72, 115, 180),
+        _word("Pustaka", 120, 175, 180),
+        _word("Sari,", 72, 100, 205),
+        _word("A.", 105, 120, 205),
+        _word("(2020).", 125, 165, 205),
+        _word("Uji", 170, 190, 205),
+        _word("sistem.", 195, 240, 205),
+    ]
+    pdf_path = tmp_path / "dummy.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4")
+    with patch("naskah_lint.parsers.pdf_parser.pdfplumber.open", return_value=_mock_pdfplumber([_fake_pdf_page(words)])):
+        doc = PdfParser().parse(pdf_path)
+
+    assert doc.format == DocumentFormat.PDF
+    assert [p.text for p in doc.paragraphs if p.is_heading] == ["1. Pendahuluan", "Daftar Pustaka"]
+    body = next(p for p in doc.paragraphs if not p.is_heading and p.section == "1. Pendahuluan")
+    assert "pengembangan sistem (Sari, 2020)." in body.text
+    assert [c.citation_key for c in doc.in_text_citations] == ["sari2020"]
+    assert [e.citation_key for e in doc.bibliography_entries] == ["sari2020"]
+
+
+def test_pdf_parser_two_column_reading_order(tmp_path: Path) -> None:
+    words = [
+        # Full-width title crossing center (mid_x = 297.5)
+        _word("Judul", 180, 230, 80),
+        _word("Artikel", 235, 310, 80),
+        _word("Dua", 315, 350, 80),
+        _word("Kolom", 355, 410, 80),
+        # Left column rows
+        _word("Kalimat", 60, 110, 120),
+        _word("kolom", 115, 155, 120),
+        _word("kiri", 160, 190, 120),
+        _word("pertama.", 195, 250, 120),
+        _word("Kalimat", 60, 110, 134),
+        _word("kolom", 115, 155, 134),
+        _word("kiri", 160, 190, 134),
+        _word("kedua.", 195, 245, 134),
+        _word("Kalimat", 60, 110, 148),
+        _word("kolom", 115, 155, 148),
+        _word("kiri", 160, 190, 148),
+        _word("ketiga.", 195, 245, 148),
+        # Right column rows at same y-coordinates
+        _word("Kalimat", 320, 370, 120),
+        _word("kolom", 375, 415, 120),
+        _word("kanan", 420, 460, 120),
+        _word("pertama.", 465, 520, 120),
+        _word("Kalimat", 320, 370, 134),
+        _word("kolom", 375, 415, 134),
+        _word("kanan", 420, 460, 134),
+        _word("kedua.", 465, 515, 134),
+        _word("Kalimat", 320, 370, 148),
+        _word("kolom", 375, 415, 148),
+        _word("kanan", 420, 460, 148),
+        _word("ketiga.", 465, 515, 148),
+    ]
+    pdf_path = tmp_path / "twocol.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4")
+    with patch("naskah_lint.parsers.pdf_parser.pdfplumber.open", return_value=_mock_pdfplumber([_fake_pdf_page(words)])):
+        doc = PdfParser().parse(pdf_path)
+
+    full = doc.raw_text
+    assert full.index("Judul Artikel Dua Kolom") < full.index("kolom kiri pertama")
+    assert full.index("kolom kiri ketiga") < full.index("kolom kanan pertama")
+
+
+def test_pdf_parser_strips_running_headers_and_footers(tmp_path: Path) -> None:
+    pages = []
+    for pno in range(1, 4):
+        pages.append(
+            _fake_pdf_page(
+                [
+                    _word("Jurnal", 72, 110, 30, 40),
+                    _word("Nusantara", 115, 180, 30, 40),
+                    _word(f"Isi halaman {pno} yang cukup panjang untuk diuji.", 72, 400, 150, 160),
+                    _word("Halaman", 250, 300, 800, 810),
+                    _word(str(pno), 305, 320, 800, 810),
+                ]
+            )
+        )
+    pdf_path = tmp_path / "headers.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4")
+    with patch("naskah_lint.parsers.pdf_parser.pdfplumber.open", return_value=_mock_pdfplumber(pages)):
+        doc = PdfParser().parse(pdf_path)
+
+    assert "Jurnal Nusantara" not in doc.raw_text
+    assert "Halaman 1" not in doc.raw_text
+    assert "Isi halaman 2" in doc.raw_text
+
+
+def test_pdf_parser_scanned_or_empty_pdf(tmp_path: Path) -> None:
+    blank_pdf = tmp_path / "scan.pdf"
+    writer = PdfWriter()
+    writer.add_blank_page(width=595, height=842)
+    with blank_pdf.open("wb") as handle:
+        writer.write(handle)
+
+    doc = PdfParser().parse(blank_pdf)
+    assert doc.metadata["is_scanned_pdf"] is True
+    assert doc.paragraphs == []
+    assert any("scan" in w.lower() or "ocr" in w.lower() for w in doc.metadata["parse_warnings"])
+
+
+def test_pdf_parser_rejects_corrupt_file(tmp_path: Path) -> None:
+    bad = tmp_path / "rusak.pdf"
+    bad.write_bytes(b"bukan pdf")
+    with pytest.raises(ValueError, match="Gagal membuka"):
+        PdfParser().parse(bad)

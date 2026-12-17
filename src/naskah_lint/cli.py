@@ -67,7 +67,7 @@ def main(
 def check(
     manuscript: Path = typer.Argument(
         ...,
-        help="Path ke file naskah. Saat ini didukung: .md dan .docx.",
+        help="Path ke file naskah. Didukung: .md, .docx, dan .pdf.",
     ),
     profile: str = typer.Option(
         "skripsi",
@@ -155,7 +155,8 @@ def check(
         raise typer.Exit(code=1) from exc
     except NotImplementedError as exc:
         err_console.print(
-            f"[yellow]Belum tersedia:[/yellow] {exc} Gunakan file .md atau .docx untuk saat ini."
+            f"[yellow]Belum tersedia:[/yellow] {exc} "
+            "Gunakan file .md, .docx, atau .pdf untuk saat ini."
         )
         raise typer.Exit(code=NOT_IMPLEMENTED_EXIT) from exc
     except ValueError as exc:
@@ -219,7 +220,8 @@ def verify_refs(
         raise typer.Exit(code=1) from exc
     except NotImplementedError as exc:
         err_console.print(
-            f"[yellow]Belum tersedia:[/yellow] {exc} Gunakan file .md atau .docx untuk saat ini."
+            f"[yellow]Belum tersedia:[/yellow] {exc} "
+            "Gunakan file .md, .docx, atau .pdf untuk saat ini."
         )
         raise typer.Exit(code=NOT_IMPLEMENTED_EXIT) from exc
 

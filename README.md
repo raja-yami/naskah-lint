@@ -106,7 +106,7 @@ Mengapa demikian? Karena ada tiga kemampuan teknis yang dibutuhkan agar AI aman 
 
 ## 5. Panduan Langkah demi Langkah (Step-by-Step)
 
-> **Catatan Status Saat Ini:** Perintah `naskah-lint check` (untuk `.md` dan `.docx`, termasuk `--online` dengan cache SQLite lokal), `naskah-lint verify-refs --manuscript <file>`, `naskah-lint init`, `--help`, dan `--version` sudah berjalan. Pencocokan isi PDF di `--refs-dir` (`v0.2`) serta flag `--semantic` (`v0.3`) masih berupa stub/roadmap. Lihat [Roadmap](#8-roadmap-pengembangan--cara-berkontribusi).
+> **Catatan Status Saat Ini:** Perintah `naskah-lint check` (untuk `.md`, `.docx`, dan `.pdf` berbasis teks, termasuk `--online` dengan cache SQLite lokal), `naskah-lint verify-refs --manuscript <file>`, `naskah-lint init`, `--help`, dan `--version` sudah berjalan. Pencocokan isi PDF di `--refs-dir` (`v0.2`), parser `.tex`, OCR untuk PDF scan, serta flag `--semantic` (`v0.3`) masih berupa stub/roadmap. Lihat [Roadmap](#8-roadmap-pengembangan--cara-berkontribusi).
 
 ### Langkah 1: Persiapan & Instalasi
 
@@ -253,11 +253,12 @@ naskah-lint check bab1_3_skripsi.docx --profile skripsi --html audit_skripsi.htm
   - Parser `MarkdownParser` (`markdown_parser.py`), `DocxParser` (*best-effort* via `python-docx`), dan `CitationExtractor` (heuristik APA, Harvard, IEEE) serta `assemble_document()`.
   - Analyzer offline: `SlopLinter` (frasa klise, transisi kaku, sinyal format, *burstiness*) dan `CitationSyncAnalyzer` (sitasi yatim dua arah, duplikat, ketidakcocokan gaya).
   - Reporter `TerminalReporter` (`Rich`), `HtmlReporter` (HTML mandiri satu file tanpa CDN), `JsonReporter`, orkestrator `pipeline.py`, dan CLI `naskah-lint check` (`--profile`, `--lang`, `--html`, `--json`, `--rules-dir`).
-- **v0.1 Tahap B — Verifikasi Bibliografi Online & Cache Lokal (`Selesai untuk .md/.docx`)**
+- **v0.1 Tahap B — Verifikasi Bibliografi Online, Cache Lokal, & `PdfParser` (`Selesai untuk .md/.docx/.pdf`)**
   - Implementasi `BibVerifier` (`BIB-000`–`BIB-004`: cek DOI/judul/tahun/penulis ke Crossref & fallback OpenAlex via `httpx`), `LocalCache` SQLite (`storage/cache.py` dengan TTL), serta integrasi `verify-refs --manuscript` dan flag `--online` di `check`.
-  - Penambahan parser `.tex` (`LatexParser`) masih dilanjutkan sebelum penutupan penuh `.tex`/`.pdf`.
+  - Implementasi `PdfParser` (`pdfplumber`, non-AGPL): ekstraksi per halaman, urutan baca 2-kolom (*best-effort*), pembersihan *running header/footer*, rekonstruksi paragraf + *de-hyphenation*, deteksi heading dasar, dan peringatan aman untuk PDF scan/tanpa layer teks (OCR belum didukung).
+  - Penambahan parser `.tex` (`LatexParser`) masih dilanjutkan sebelum penutupan penuh `.tex`.
 - **v0.2 — Anti-Fiktif Lokal & Similarity (`Direncanakan`)**
-  - Implementasi `PdfParser` berbasis `pypdf`/`pdfplumber` untuk indeks halaman `./refs/`.
+  - Indeks halaman `./refs/*.pdf` dan pencocokan referensi lokal.
   - Implementasi `SourceGroundingAnalyzer` (pencocokan kutipan langsung, angka, dan rumus terhadap PDF lokal) dan `LocalSimilarityAnalyzer` (BM25, TF-IDF, dan fuzzy *patchwriting pre-check*).
 - **v0.3 — Semantic Audit & Local Web UI (`Direncanakan`)**
   - Implementasi `ClaimAuditor` (audit rangkuman/parafrase terhadap potongan PDF `./refs/` memakai Ollama lokal atau API BYOK opsional).
@@ -291,7 +292,7 @@ naskah-lint/
 │   ├── pipeline.py           # Orkestrator alur offline parser -> analyzer -> reporter
 │   ├── textutils.py          # Pemisah kalimat, penghitung kata, & statistik burstiness
 │   ├── models/               # Skema data Pydantic v2 (schemas.py)
-│   ├── parsers/              # Layer 1: Ekstraksi dokumen (.md, .docx, stub .pdf/.tex) & sitasi
+│   ├── parsers/              # Layer 1: Ekstraksi dokumen (.md, .docx, .pdf, stub .tex) & sitasi
 │   ├── analyzers/            # Layer 2: Linter, sinkronisasi sitasi, BibVerifier, & stub similarity/grounding
 │   ├── storage/              # Layer 3: Cache SQLite lokal (LocalCache dengan TTL)
 │   └── reporters/            # Layer 4: Output Terminal, HTML mandiri, dan JSON

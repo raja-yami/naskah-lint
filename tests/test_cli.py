@@ -54,13 +54,12 @@ def test_check_errors(tmp_path: Path, sample_md: Path) -> None:
     assert bad_lang.exit_code == 1
 
 
-def test_check_pdf_and_tex_report_not_implemented(tmp_path: Path) -> None:
-    for name in ("a.pdf", "a.tex"):
-        path = tmp_path / name
-        path.write_text("x", encoding="utf-8")
-        result = runner.invoke(app, ["check", str(path)])
-        assert result.exit_code == 2, result.output
-        assert "Belum tersedia" in result.output
+def test_check_tex_reports_not_implemented(tmp_path: Path) -> None:
+    path = tmp_path / "a.tex"
+    path.write_text("x", encoding="utf-8")
+    result = runner.invoke(app, ["check", str(path)])
+    assert result.exit_code == 2, result.output
+    assert "Belum tersedia" in result.output
 
 
 def test_stub_flags_warn_honestly(sample_md: Path, tmp_path: Path) -> None:
