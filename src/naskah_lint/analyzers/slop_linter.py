@@ -405,8 +405,7 @@ class SlopLinter:
                     rule,
                     f"Variasi panjang kalimat rendah pada {scope_label} '{title}': simpangan baku "
                     f"{std:.2f} kata (rata-rata {mean:.1f} kata, {count} kalimat, "
-                    f"ambang {threshold}). "
-                    + rule.description.strip(),
+                    f"ambang {threshold}). " + rule.description.strip(),
                     self._location(document, paragraph, 0),
                     None,
                     {

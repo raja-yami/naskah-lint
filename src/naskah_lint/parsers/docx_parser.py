@@ -300,9 +300,7 @@ class DocxParser(BaseParser):
             if idx in heuristic and NUM_HEADING.match(blocks[idx].text):
                 end = idx
                 while (
-                    end < len(blocks)
-                    and end in heuristic
-                    and NUM_HEADING.match(blocks[end].text)
+                    end < len(blocks) and end in heuristic and NUM_HEADING.match(blocks[end].text)
                 ):
                     end += 1
                 if end - idx >= 3:

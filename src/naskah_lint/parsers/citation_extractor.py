@@ -724,6 +724,7 @@ class CitationExtractor:
         title_seg = segs[title_idx] if title_idx < len(segs) else ""
         title = title_seg.strip(' .,*_"\u201c\u201d') or None
         return year, authors, aliases, title
+
     @staticmethod
     def _guess_title(after_year: str) -> str | None:
         text = after_year.lstrip(" .,)")

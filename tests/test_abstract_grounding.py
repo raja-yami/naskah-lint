@@ -95,8 +95,9 @@ def test_unrelated_same_language_sentence_is_info(rules: Path) -> None:
 def test_cross_language_without_neutral_markers_never_flags(rules: Path) -> None:
     doc = _doc(
         "Pencampuran bahan bakar ini membuat ruang bakar lebih bersih dan tetap aman bagi "
-        "para operator yang bekerja setiap hari di lapangan (Sari, 2020)."
-    , lang="id")
+        "para operator yang bekerja setiap hari di lapangan (Sari, 2020).",
+        lang="id",
+    )
     issues, analyzer = _run(doc, rules=rules)
     assert issues == []
     assert analyzer.last_metrics["abstract_grounding_cross_language"] == 1
@@ -105,8 +106,9 @@ def test_cross_language_without_neutral_markers_never_flags(rules: Path) -> None
 def test_cross_language_with_shared_number_is_not_flagged(rules: Path) -> None:
     doc = _doc(
         "Efisiensi pembangkit CCGT ini mencapai 38 % pada beban penuh menurut pengujian "
-        "yang dilakukan di lapangan (Sari, 2020)."
-    , lang="id")
+        "yang dilakukan di lapangan (Sari, 2020).",
+        lang="id",
+    )
     issues, _a = _run(doc, rules=rules)
     assert issues == []
 
@@ -114,8 +116,9 @@ def test_cross_language_with_shared_number_is_not_flagged(rules: Path) -> None:
 def test_cross_language_with_unmatched_markers_is_info(rules: Path) -> None:
     doc = _doc(
         "Pembangkit PLTU Suralaya mencatat efisiensi 61 % dan emisi 412 ton per hari "
-        "selama musim kemarau di wilayah tersebut (Sari, 2020)."
-    , lang="id")
+        "selama musim kemarau di wilayah tersebut (Sari, 2020).",
+        lang="id",
+    )
     issues, _a = _run(doc, rules=rules)
     assert len(issues) == 1
     assert issues[0].severity == Severity.INFO
@@ -141,7 +144,9 @@ def test_numeric_conflict_same_language_is_info_with_flag(rules: Path) -> None:
 def test_numeric_conflict_requires_shared_term_and_unit() -> None:
     assert numeric_conflict("Efficiency reached 45 % here.", "Efficiency reached 38 % there.")
     assert numeric_conflict("Efficiency reached 45 % here.", "Moisture reached 38 % there.") is None
-    assert numeric_conflict("Efficiency reached 45 MW here.", "Efficiency reached 38 % there.") is None
+    assert (
+        numeric_conflict("Efficiency reached 45 MW here.", "Efficiency reached 38 % there.") is None
+    )
     assert numeric_conflict("Efficiency 38 % or 45 %.", "Efficiency reached 38 % there.") is None
 
 
@@ -212,7 +217,8 @@ def test_flag_is_off_by_default_in_all_profiles(rules: Path) -> None:
 def test_multi_source_sentence_is_not_flagged_as_unrelated(rules: Path) -> None:
     source = (
         "# T\n\n## Pembahasan\n\nStudents who read printed novels every evening report calmer "
-        "dinners (Sari, 2020; Putra, 2019).\n\n" + BIB
+        "dinners (Sari, 2020; Putra, 2019).\n\n"
+        + BIB
         + "Putra, B. (2019). Reading habits. Journal. https://doi.org/10.1234/rd\n"
     )
     doc = MarkdownParser().parse_text(source, Path("n.md"), "en")

@@ -139,7 +139,9 @@ def test_unavailable_abstract_is_cached_and_reported(tmp_path: Path) -> None:
         return httpx.Response(404)
 
     cache = LocalCache(tmp_path / "c.sqlite3")
-    result = AbstractFetcher(cache, _client(handler)).fetch([_entry("a2020", "10.1/a")], online=True)
+    result = AbstractFetcher(cache, _client(handler)).fetch(
+        [_entry("a2020", "10.1/a")], online=True
+    )
     assert result.unavailable == 1
     assert any("1 abstrak tidak tersedia" in n for n in result.notes)
     AbstractFetcher(cache, _client(handler)).fetch([_entry("a2020", "10.1/a")], online=True)
@@ -154,12 +156,21 @@ def test_entry_without_doi_needs_high_confidence_candidate(tmp_path: Path) -> No
         return httpx.Response(200, json=_work())
 
     cache = LocalCache(tmp_path / "c.sqlite3")
-    strong, weak, none = _entry("s2020"), _entry("w2020", title="Judul Lain Sekali"), _entry("n2020", title="Tak Ada")
+    strong, weak, none = (
+        _entry("s2020"),
+        _entry("w2020", title="Judul Lain Sekali"),
+        _entry("n2020", title="Tak Ada"),
+    )
     for entry, title in ((strong, "Judul Sintetis"), (weak, "Judul Yang Berbeda Jauh")):
         cache.set_metadata(
             build_metadata_cache_key(title=entry.title, authors=entry.authors, year=entry.year),
-            {"status": "found", "title": title, "authors": ["A. Penulis"], "year": 2020,
-             "doi": "10.9/kuat" if entry is strong else "10.9/lemah"},
+            {
+                "status": "found",
+                "title": title,
+                "authors": ["A. Penulis"],
+                "year": 2020,
+                "doi": "10.9/kuat" if entry is strong else "10.9/lemah",
+            },
         )
     result = AbstractFetcher(cache, _client(handler)).fetch([strong, weak, none], online=True)
     assert seen == ["/works/doi:10.9/kuat"]
@@ -169,7 +180,9 @@ def test_entry_without_doi_needs_high_confidence_candidate(tmp_path: Path) -> No
 
 def test_request_limit_and_429_backoff(tmp_path: Path) -> None:
     sleeps: list[float] = []
-    responses = iter([httpx.Response(429, headers={"Retry-After": "1"}), httpx.Response(200, json=_work())])
+    responses = iter(
+        [httpx.Response(429, headers={"Retry-After": "1"}), httpx.Response(200, json=_work())]
+    )
 
     def handler(request: httpx.Request) -> httpx.Response:
         return next(responses, httpx.Response(200, json=_work()))
@@ -226,7 +239,12 @@ def test_api_key_is_not_sent_to_crossref(tmp_path: Path, monkeypatch: pytest.Mon
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
-        return httpx.Response(200, json=_work(abstract=False) if request.url.host == "api.openalex.org" else {"message": {}})
+        return httpx.Response(
+            200,
+            json=_work(abstract=False)
+            if request.url.host == "api.openalex.org"
+            else {"message": {}},
+        )
 
     AbstractFetcher(LocalCache(tmp_path / "c.sqlite3"), _client(handler)).fetch(
         [_entry("a2020", "10.1/a")], online=True
@@ -263,7 +281,9 @@ def test_network_errors_are_counted_not_cached(tmp_path: Path) -> None:
         raise httpx.ConnectError("gagal", request=request)
 
     cache = LocalCache(tmp_path / "c.sqlite3")
-    result = AbstractFetcher(cache, _client(handler)).fetch([_entry("a2020", "10.1/a")], online=True)
+    result = AbstractFetcher(cache, _client(handler)).fetch(
+        [_entry("a2020", "10.1/a")], online=True
+    )
     assert result.errors == 1 and result.abstracts == {}
     assert cache.get_abstract("doi:10.1/a") is None
 

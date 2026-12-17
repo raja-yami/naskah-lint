@@ -124,8 +124,7 @@ def test_legal_references_cancel_triggers(rules_dir: Path) -> None:
 
 def test_footnote_marker_holds_back_flag(rules_dir: Path) -> None:
     source = (
-        f"# Pendahuluan\n\n{CITED}{STUDY_NUM.rstrip('.')}[^1].\n\n"
-        f"[^1]: Sari (2020), hlm. 4.\n{BIB}"
+        f"# Pendahuluan\n\n{CITED}{STUDY_NUM.rstrip('.')}[^1].\n\n[^1]: Sari (2020), hlm. 4.\n{BIB}"
     )
     assert ground(analyze(source, rules_dir)) == []
 
@@ -140,10 +139,7 @@ def test_exempt_sections_and_inheritance(rules_dir: Path) -> None:
 
 
 def test_pembahasan_exempts_numbers_but_not_external_studies(rules_dir: Path) -> None:
-    source = (
-        f"# Pendahuluan\n\n{CITED}"
-        f"# Hasil dan Pembahasan\n\n{NUM_ONLY}\n\n{STUDY_ONLY}\n{BIB}"
-    )
+    source = f"# Pendahuluan\n\n{CITED}# Hasil dan Pembahasan\n\n{NUM_ONLY}\n\n{STUDY_ONLY}\n{BIB}"
     issues = ground(analyze(source, rules_dir, "skripsi"))
     assert len(issues) == 1
     assert issues[0].evidence["has_study_signal"] is True
@@ -309,9 +305,7 @@ def test_all_profiles_declare_v02a_checks_and_stub_flags_off(rules_dir: Path) ->
 
 # ---- v0.2a.1 Tahap 2 / Langkah 4: pemicu ganda, parameter uji, nama perlakuan, rumus korup ---
 
-CORRUPT = (
-    'P%[$*"#2^ Q%{}|~ 45% R%[$*# S^~@& 12% T%<>|{ U%[$*" V#2^~ W%{}| X@&_ Y%[$*# 30% Z%.'
-)
+CORRUPT = 'P%[$*"#2^ Q%{}|~ 45% R%[$*# S^~@& 12% T%<>|{ U%[$*" V#2^~ W%{}| X@&_ Y%[$*# 30% Z%.'
 
 
 def test_percentage_matched_by_id_and_en_patterns_counts_once_in_auto_mode(

@@ -100,8 +100,10 @@ def is_high_confidence(entry: Citation, payload: dict[str, Any]) -> bool:
     if entry.authors and authors:
         ours = [_surname(a) for a in entry.authors if _surname(a)]
         theirs = [_surname(a) for a in authors if _surname(a)]
-        if ours and theirs and not any(
-            fuzz.ratio(a, b) >= _HIGH_CONFIDENCE_AUTHOR for a in ours for b in theirs
+        if (
+            ours
+            and theirs
+            and not any(fuzz.ratio(a, b) >= _HIGH_CONFIDENCE_AUTHOR for a in ours for b in theirs)
         ):
             return False
     return True
@@ -349,8 +351,7 @@ class AbstractFetcher:
                 return None
             if status in {401, 403}:
                 raise _StopNetwork(
-                    f"{service} menolak akses (HTTP {status}; kunci API tidak sah atau kuota "
-                    "habis)"
+                    f"{service} menolak akses (HTTP {status}; kunci API tidak sah atau kuota habis)"
                 )
             if status == 429:
                 if attempt >= self.max_retries or result.network_requests >= self.max_requests:

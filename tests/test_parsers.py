@@ -120,7 +120,9 @@ def test_docx_parser_rejects_corrupt_file(tmp_path: Path) -> None:
         DocxParser().parse(bad)
 
 
-def _fake_pdf_page(words: list[dict[str, object]], width: float = 595.0, height: float = 842.0) -> MagicMock:
+def _fake_pdf_page(
+    words: list[dict[str, object]], width: float = 595.0, height: float = 842.0
+) -> MagicMock:
     page = MagicMock()
     page.width = width
     page.height = height
@@ -137,7 +139,9 @@ def _mock_pdfplumber(pages: list[MagicMock]) -> MagicMock:
     return cm
 
 
-def _word(text: str, x0: float, x1: float, top: float, bottom: float | None = None) -> dict[str, object]:
+def _word(
+    text: str, x0: float, x1: float, top: float, bottom: float | None = None
+) -> dict[str, object]:
     return {
         "text": text,
         "x0": x0,
@@ -167,7 +171,10 @@ def test_pdf_parser_single_column_and_dehyphenation(tmp_path: Path) -> None:
     ]
     pdf_path = tmp_path / "dummy.pdf"
     pdf_path.write_bytes(b"%PDF-1.4")
-    with patch("naskah_lint.parsers.pdf_parser.pdfplumber.open", return_value=_mock_pdfplumber([_fake_pdf_page(words)])):
+    with patch(
+        "naskah_lint.parsers.pdf_parser.pdfplumber.open",
+        return_value=_mock_pdfplumber([_fake_pdf_page(words)]),
+    ):
         doc = PdfParser().parse(pdf_path)
 
     assert doc.format == DocumentFormat.PDF
@@ -214,7 +221,10 @@ def test_pdf_parser_two_column_reading_order(tmp_path: Path) -> None:
     ]
     pdf_path = tmp_path / "twocol.pdf"
     pdf_path.write_bytes(b"%PDF-1.4")
-    with patch("naskah_lint.parsers.pdf_parser.pdfplumber.open", return_value=_mock_pdfplumber([_fake_pdf_page(words)])):
+    with patch(
+        "naskah_lint.parsers.pdf_parser.pdfplumber.open",
+        return_value=_mock_pdfplumber([_fake_pdf_page(words)]),
+    ):
         doc = PdfParser().parse(pdf_path)
 
     full = doc.raw_text
@@ -238,7 +248,9 @@ def test_pdf_parser_strips_running_headers_and_footers(tmp_path: Path) -> None:
         )
     pdf_path = tmp_path / "headers.pdf"
     pdf_path.write_bytes(b"%PDF-1.4")
-    with patch("naskah_lint.parsers.pdf_parser.pdfplumber.open", return_value=_mock_pdfplumber(pages)):
+    with patch(
+        "naskah_lint.parsers.pdf_parser.pdfplumber.open", return_value=_mock_pdfplumber(pages)
+    ):
         doc = PdfParser().parse(pdf_path)
 
     assert "Jurnal Nusantara" not in doc.raw_text
@@ -285,12 +297,17 @@ def test_pdf_parser_rejects_alpha_author_and_colon_list_headings(tmp_path: Path)
     ]
     pdf_path = tmp_path / "headings_edge.pdf"
     pdf_path.write_bytes(b"%PDF-1.4")
-    with patch("naskah_lint.parsers.pdf_parser.pdfplumber.open", return_value=_mock_pdfplumber([_fake_pdf_page(words)])):
+    with patch(
+        "naskah_lint.parsers.pdf_parser.pdfplumber.open",
+        return_value=_mock_pdfplumber([_fake_pdf_page(words)]),
+    ):
         doc = PdfParser().parse(pdf_path)
 
     headings = [p.text for p in doc.paragraphs if p.is_heading]
     assert headings == ["Daftar Pustaka"]
-    assert any("A. Gunawan Setiardja. 1993. Hak-hak" in e.raw_text for e in doc.bibliography_entries)
+    assert any(
+        "A. Gunawan Setiardja. 1993. Hak-hak" in e.raw_text for e in doc.bibliography_entries
+    )
 
 
 def test_pdf_parser_bibliography_page_range_url_and_next_entry_split(tmp_path: Path) -> None:
@@ -312,7 +329,10 @@ def test_pdf_parser_bibliography_page_range_url_and_next_entry_split(tmp_path: P
     ]
     pdf_path = tmp_path / "bib_url.pdf"
     pdf_path.write_bytes(b"%PDF-1.4")
-    with patch("naskah_lint.parsers.pdf_parser.pdfplumber.open", return_value=_mock_pdfplumber([_fake_pdf_page(words)])):
+    with patch(
+        "naskah_lint.parsers.pdf_parser.pdfplumber.open",
+        return_value=_mock_pdfplumber([_fake_pdf_page(words)]),
+    ):
         doc = PdfParser().parse(pdf_path)
 
     entries = doc.bibliography_entries
@@ -351,7 +371,9 @@ def test_pdf_parser_strips_last_page_footer_fragment_above_86(tmp_path: Path) ->
     ]
     pdf_path = tmp_path / "last_footer.pdf"
     pdf_path.write_bytes(b"%PDF-1.4")
-    with patch("naskah_lint.parsers.pdf_parser.pdfplumber.open", return_value=_mock_pdfplumber(pages)):
+    with patch(
+        "naskah_lint.parsers.pdf_parser.pdfplumber.open", return_value=_mock_pdfplumber(pages)
+    ):
         doc = PdfParser().parse(pdf_path)
 
     assert "Judul Artikel Panjang Sekali" not in doc.raw_text
@@ -399,9 +421,7 @@ def test_docx_detects_footnote_and_endnote_references(tmp_path: Path) -> None:
     plain = docx.add_paragraph("Paragraf biasa tanpa catatan kaki apa pun di dalamnya.")
     assert plain is not None
     with_note = docx.add_paragraph("Klaim hukum yang dirujuk lewat catatan kaki.")
-    with_note._p.append(
-        parse_xml(f'<w:r xmlns:w="{_W_NS}"><w:footnoteReference w:id="2"/></w:r>')
-    )
+    with_note._p.append(parse_xml(f'<w:r xmlns:w="{_W_NS}"><w:footnoteReference w:id="2"/></w:r>'))
     with_end = docx.add_paragraph("Klaim lain yang dirujuk lewat catatan akhir.")
     with_end._p.append(parse_xml(f'<w:r xmlns:w="{_W_NS}"><w:endnoteReference w:id="3"/></w:r>'))
     path = tmp_path / "fn.docx"

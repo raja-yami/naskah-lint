@@ -97,7 +97,9 @@ def test_bibliography_title_matching() -> None:
 def test_rejects_glued_alphanumeric_code_as_citation() -> None:
     extractor = CitationExtractor()
     assert extractor.find_citations("Kode sistem (WI2006) dan (ISO2022) bukan sitasi.") == []
-    assert [c.citation_key for _o, c in extractor.find_citations("Lihat (Sari, 2020).")] == ["sari2020"]
+    assert [c.citation_key for _o, c in extractor.find_citations("Lihat (Sari, 2020).")] == [
+        "sari2020"
+    ]
 
 
 def test_parses_old_style_author_year_and_ditto_dash_entries() -> None:
@@ -106,11 +108,15 @@ def test_parses_old_style_author_year_and_ditto_dash_entries() -> None:
     from naskah_lint.models.schemas import Document, DocumentFormat, Paragraph
 
     extractor = CitationExtractor()
-    e1 = extractor.parse_reference("A. Gunawan Setiardja. 1993. Hak-hak Asasi Manusia. Yogyakarta: Kanisius.")
+    e1 = extractor.parse_reference(
+        "A. Gunawan Setiardja. 1993. Hak-hak Asasi Manusia. Yogyakarta: Kanisius."
+    )
     assert e1.citation_key == "setiardja1993"
     assert e1.year == 1993
 
-    e2 = extractor.parse_reference("Darji Darmodihardjo dan Sidharta.1996. Penjabaran Nilai-nilai Pancasila. Jakarta: Raja.")
+    e2 = extractor.parse_reference(
+        "Darji Darmodihardjo dan Sidharta.1996. Penjabaran Nilai-nilai Pancasila. Jakarta: Raja."
+    )
     assert e2.citation_key == "darmodihardjo1996"
     assert e2.year == 1996
 
@@ -120,7 +126,10 @@ def test_parses_old_style_author_year_and_ditto_dash_entries() -> None:
         paragraphs=[
             Paragraph(index=0, text="Daftar Pustaka", is_heading=True),
             Paragraph(index=1, text="Bismar Siregar. 1983. Berbagai Segi Hukum. Bandung: Alumni."),
-            Paragraph(index=2, text="------------------1998. Hukum Acara Pidana Dalam Praktik. Jakarta: Djambatan."),
+            Paragraph(
+                index=2,
+                text="------------------1998. Hukum Acara Pidana Dalam Praktik. Jakarta: Djambatan.",
+            ),
         ],
         metadata={"bibliography_paragraph_indices": [1, 2]},
     )
@@ -215,12 +224,24 @@ def bib_key(entry: str) -> str | None:
     ("entry", "key"),
     [
         ("Ardiansyah HI. 2017. Judul Skripsi [skripsi]. Bogor (ID): IPB.", "ardiansyah2017"),
-        ("Garrett JJ. 2012. The Elements of User Experience. Berkeley (US): New Riders.", "garrett2012"),
+        (
+            "Garrett JJ. 2012. The Elements of User Experience. Berkeley (US): New Riders.",
+            "garrett2012",
+        ),
         ("Wong J. 2010. Internet Marketing. Jakarta (ID): Elex.", "wong2010"),
-        ("Marpaung H, Herman B. 2002. Pengantar Pariwisata. Bandung (ID): Alfabeta.", "marpaung2002"),
+        (
+            "Marpaung H, Herman B. 2002. Pengantar Pariwisata. Bandung (ID): Alfabeta.",
+            "marpaung2002",
+        ),
         ("Kemenkes RI. 2020. Pedoman Gizi. Jakarta (ID): Kemenkes.", "ri2020"),
-        ("Youd T.L., dan Idriss, I.M, 2001, Liquefaction Resistance of Soils, Penerbit, Kota.", "youd2001"),
-        ("Das, B.M, and Ramana, G.V., 2010, Principles of Soil Dynamics, Cengage, Boston.", "das2010"),
+        (
+            "Youd T.L., dan Idriss, I.M, 2001, Liquefaction Resistance of Soils, Penerbit, Kota.",
+            "youd2001",
+        ),
+        (
+            "Das, B.M, and Ramana, G.V., 2010, Principles of Soil Dynamics, Cengage, Boston.",
+            "das2010",
+        ),
     ],
 )
 def test_initials_styles_key_comes_from_first_author(entry: str, key: str) -> None:
@@ -241,8 +262,16 @@ def test_mononym_before_connector_is_first_author() -> None:
 @pytest.mark.parametrize(
     ("entry", "key", "year"),
     [
-        ("Pradana, W. (2025a, 21 Februari). Judul berita. detikJabar. https://x.id", "pradana2025a", 2025),
-        ("Mardiansyah, W. (2026, 4 Juni). Penataan baru bisa dimulai 2027. Metro. https://x.id", "mardiansyah2026", 2026),
+        (
+            "Pradana, W. (2025a, 21 Februari). Judul berita. detikJabar. https://x.id",
+            "pradana2025a",
+            2025,
+        ),
+        (
+            "Mardiansyah, W. (2026, 4 Juni). Penataan baru bisa dimulai 2027. Metro. https://x.id",
+            "mardiansyah2026",
+            2026,
+        ),
         ("Metrotvnews. (2026, June 4). Judul. https://x.id", "metrotvnews2026", 2026),
         ("Media Indonesia. (2024, 13 Juni). Judul. https://x.id", "indonesia2024", 2024),
     ],
@@ -263,7 +292,9 @@ def test_alias_keys_only_from_explicit_abbreviations() -> None:
     bracket = EX.parse_reference("[BPS] Badan Pusat Statistik. 2017. Kedatangan Wisatawan.")
     assert bracket.citation_key == "statistik2017"
     assert bracket.alias_keys == ["bps2017"]
-    paren = EX.parse_reference("Food and Agriculture Organization (FAO). (2022). The state of food.")
+    paren = EX.parse_reference(
+        "Food and Agriculture Organization (FAO). (2022). The state of food."
+    )
     assert paren.alias_keys == ["fao2022"]
     reverse = EX.parse_reference("JRA (Japan Rail Association), 1996, Design Code, Tokyo.")
     assert reverse.citation_key == "jra1996"
@@ -275,15 +306,24 @@ def test_alias_keys_only_from_explicit_abbreviations() -> None:
 @pytest.mark.parametrize(
     ("entry", "key"),
     [
-        ("Az. Nasution, Hukum Perlindungan Konsumen (Suatu Pengantar), Diadit Media, Jakarta, 2002", "nasution2002"),
+        (
+            "Az. Nasution, Hukum Perlindungan Konsumen (Suatu Pengantar), Diadit Media, Jakarta, 2002",
+            "nasution2002",
+        ),
         ("Surojo Wignjodipuro, Kedudukan Hukum Adat, Gunung Agung, , 1982", "wignjodipuro1982"),
         ("Hadjon, Philippus M, dkk, 1991, Pengantar Hukum Administrasi, , .", "hadjon1991"),
         ("Ridwan HR, 2002, Hukum Administrasi Negara, Universitas Islam Press, .", "ridwan2002"),
-        ("Marhaeni Ria Siombo, Hukum Perikanan PT Gramedia Pustaka Utama , 2010, Jakarta", "siombo2010"),
+        (
+            "Marhaeni Ria Siombo, Hukum Perikanan PT Gramedia Pustaka Utama , 2010, Jakarta",
+            "siombo2010",
+        ),
         ("KrisnaHarahap, Konstitusi Indonesia, Grafiti, Bandung, 2007,", "harahap2007"),
         ("De Haan P., dkk, 1986, Hukum Tata Pemerintahan, terjemahan. Tanpa penerbit.", "haan1986"),
         ("Philippe Nonet dan Plillip Selznick, 1978, Law and Society, : Harper.", "nonet1978"),
-        ("Bagir Manan, 1992, Dasar-dasar Perundang-undangan, IND-HILL.CO, Jakarta, 1992.", "manan1992"),
+        (
+            "Bagir Manan, 1992, Dasar-dasar Perundang-undangan, IND-HILL.CO, Jakarta, 1992.",
+            "manan1992",
+        ),
     ],
 )
 def test_indonesian_legal_style_key_from_first_author(entry: str, key: str) -> None:
@@ -291,7 +331,9 @@ def test_indonesian_legal_style_key_from_first_author(entry: str, key: str) -> N
 
 
 def test_truncated_entry_without_first_author_has_no_key() -> None:
-    parsed = EX.parse_reference(", J.L., & Mc. Clusky, H.Y. 1980. Community Education. Jossey-Bass.")
+    parsed = EX.parse_reference(
+        ", J.L., & Mc. Clusky, H.Y. 1980. Community Education. Jossey-Bass."
+    )
     assert parsed.citation_key is None
 
 

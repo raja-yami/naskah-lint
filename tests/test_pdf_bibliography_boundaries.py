@@ -94,9 +94,7 @@ def test_wrapped_author_list_with_hanging_indent_stays_one_entry(tmp_path: Path)
         "Ntezimana, B., Li, Y., He, C., Zhou, J.",
         "Chen, Y., Yu, Z., & Ni, D. (2021). Judul sintetis.",
     ]
-    doc = _doc(
-        [(t, 130.0 + 14.0 * i) for i, t in enumerate(lines)], tmp_path, indent={1: 108.0}
-    )
+    doc = _doc([(t, 130.0 + 14.0 * i) for i, t in enumerate(lines)], tmp_path, indent={1: 108.0})
     assert _keys(doc) == ["ntezimana2021"]
 
 

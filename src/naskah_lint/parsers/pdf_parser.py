@@ -98,6 +98,7 @@ _LOWER_PARTICLES = frozenset(
     {"van", "von", "de", "der", "den", "di", "da", "del", "la", "le", "bin", "binti", "al", "el"}
 )
 
+
 @dataclass(frozen=True)
 class _Word:
     text: str
@@ -414,8 +415,7 @@ def _strip_running_headers_footers(
             if in_top_ext and (_EXT_TOP, _verbatim_margin(line.text)) in repeated:
                 continue
             if (is_bottom or is_near_bottom_edge) and (
-                ("bottom", norm) in repeated
-                or any(frag in norm for frag in fragments["bottom"])
+                ("bottom", norm) in repeated or any(frag in norm for frag in fragments["bottom"])
             ):
                 continue
             if (in_top_core or is_bottom) and _STANDALONE_PAGE_NUM.match(line.text):
@@ -423,6 +423,7 @@ def _strip_running_headers_footers(
             kept.append(line)
         cleaned_pages.append(kept)
     return cleaned_pages
+
 
 def _is_dense_numeric_row(text: str) -> bool:
     """Baris tabel padat angka ("1.83 1.10 0.57 ...", "50 bar 70 bar 90 bar")."""

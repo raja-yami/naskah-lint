@@ -81,9 +81,7 @@ def test_larger_font_counts_as_signal_instead_of_bold(tmp_path: Path) -> None:
 def test_outline_level_is_primary_signal(tmp_path: Path) -> None:
     doc = new_docx()
     paragraph = doc.add_paragraph("Bagian tanpa pola apa pun")
-    paragraph._p.get_or_add_pPr().append(
-        parse_xml(f'<w:outlineLvl xmlns:w="{_W}" w:val="1"/>')
-    )
+    paragraph._p.get_or_add_pPr().append(parse_xml(f'<w:outlineLvl xmlns:w="{_W}" w:val="1"/>'))
     doc.add_paragraph(_BODY)
     path = tmp_path / "o.docx"
     doc.save(str(path))
@@ -179,7 +177,9 @@ def test_docx_footnote_content_is_read_and_counted_at_referring_paragraph(
     )
     doc = DocxParser().parse(path)
     assert doc.metadata["footnote_content_readable"] is True
-    cites = [(c.citation_key, c.location.paragraph_index) for c in doc.in_text_citations if c.location]
+    cites = [
+        (c.citation_key, c.location.paragraph_index) for c in doc.in_text_citations if c.location
+    ]
     assert cites == [("sari2020", 1), ("sari2020", 2)]
     cite002 = [i for i in CitationSyncAnalyzer().analyze(doc) if i.rule_id == "CITE-002"]
     assert [i.evidence["key"] for i in cite002] == ["putra2019"]
@@ -219,7 +219,9 @@ def test_note_citation_forms() -> None:
     assert [c.citation_key for c in full] == ["wirawan2021"]
     assert ex.note_citations("Penjelasan tambahan tanpa rujukan apa pun.") == []
     assert ex.note_citations("Data dihimpun pada 2020 oleh Tim Lapangan.") == []
-    edition = ex.note_citations("Budi Santoso, Kebijakan Publik, Penerbit Uji, edisi revisi 2009, hlm. 7.")
+    edition = ex.note_citations(
+        "Budi Santoso, Kebijakan Publik, Penerbit Uji, edisi revisi 2009, hlm. 7."
+    )
     assert [c.citation_key for c in edition] == ["santoso2009"]
     assert ex.note_citations("Ibid.") == []  # tanpa catatan sebelumnya
 

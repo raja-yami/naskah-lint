@@ -52,10 +52,14 @@ def _parse(pages: list[MagicMock], tmp_path: Path) -> Document:
 
 def _build_pdf(chunks: list[tuple[float, float, float, str]]) -> bytes:
     """PDF satu halaman minimal (font Courier: lebar tiap huruf = 0,6 x ukuran font)."""
-    stream = "BT\n" + "".join(
-        f"/F1 {size} Tf 1 0 0 1 {x} {_PAGE_H - top} Tm ({text}) Tj\n"
-        for size, x, top, text in chunks
-    ) + "ET\n"
+    stream = (
+        "BT\n"
+        + "".join(
+            f"/F1 {size} Tf 1 0 0 1 {x} {_PAGE_H - top} Tm ({text}) Tj\n"
+            for size, x, top, text in chunks
+        )
+        + "ET\n"
+    )
     objects = [
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",

@@ -45,7 +45,10 @@ def test_parser_fills_language_only_when_auto(tmp_path: Path) -> None:
     assert parser.parse_text(source, tmp_path / "a.md", "auto").language == "id"
     assert parser.parse_text(f"# Intro\n\n{EN_TEXT}\n", tmp_path / "b.md", "auto").language == "en"
     assert parser.parse_text(source, tmp_path / "c.md", "en").language == "en"  # tidak ditimpa
-    assert parser.parse_text("# Intro\n\nSingkat saja.\n", tmp_path / "d.md", "auto").language == "auto"
+    assert (
+        parser.parse_text("# Intro\n\nSingkat saja.\n", tmp_path / "d.md", "auto").language
+        == "auto"
+    )
 
 
 def test_english_references_do_not_flip_an_indonesian_body(tmp_path: Path) -> None:

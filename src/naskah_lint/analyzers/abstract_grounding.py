@@ -43,8 +43,7 @@ _WINDOW = 6
 _MIN_SHARED_TERMS = 2
 _SENTENCE_LANG_MIN_WORDS = 4
 
-_STOPWORDS_TEXT = (
-    """
+_STOPWORDS_TEXT = """
     yang dan di ke dari untuk dengan pada adalah ini itu tidak dalam atau akan juga oleh sebagai
     karena dapat bahwa serta telah para antara lebih sudah saat sehingga terhadap tersebut
     merupakan dilakukan menjadi masih bagi hanya setiap secara namun maka bila jika ada sangat
@@ -55,7 +54,6 @@ _STOPWORDS_TEXT = (
     there they them those what when also more most many much some well within without
     namun selain beberapa banyak lain sebelumnya berbagai tersebut yaitu yakni
     """
-)
 _STOPWORDS = frozenset(_STOPWORDS_TEXT.split())
 _TOKEN = re.compile(r"[a-z0-9]+(?:[-'][a-z0-9]+)*")
 _NUMBER_UNIT = re.compile(
@@ -157,9 +155,7 @@ def numeric_conflict(sentence: str, source: str) -> dict[str, Any] | None:
         return None
     theirs = _numbers_with_context(source)
     for value, unit, terms in ours:
-        same = [
-            (v, t) for v, u, t in theirs if u == unit and len(terms & t) >= _MIN_SHARED_TERMS
-        ]
+        same = [(v, t) for v, u, t in theirs if u == unit and len(terms & t) >= _MIN_SHARED_TERMS]
         if not same or any(abs(v - value) < 1e-9 for v, _t in same):
             continue  # tidak ada pembanding, atau nilai yang sama juga ada
         other, other_terms = same[0]
