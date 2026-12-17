@@ -183,11 +183,16 @@ def test_real_citation_after_sumber_prefix_is_kept() -> None:
         "Tragedi Leuwigajah (2005) dikenang.",
         "Di Kota Bandung (2024) timbulan naik.",
         "Bencana longsor Sarimukti (2023) terjadi.",
-        "Warga di Cimahi (2020) mengeluh.",
     ],
 )
 def test_place_marker_before_name_skips_narrative_citation(text: str) -> None:
     assert keys(text) == []
+
+
+def test_bare_di_and_ke_are_not_place_markers() -> None:
+    """v0.2b: "di"/"ke" dihapus dari penanda tempat; penanda spesifik tetap."""
+    assert keys("Warga di Cimahi (2020) mengeluh.") == ["cimahi2020"]
+    assert keys("Dikirim ke Surya (2021) kemarin.") == ["surya2021"]
 
 
 def test_place_guard_does_not_swallow_ordinary_narrative() -> None:

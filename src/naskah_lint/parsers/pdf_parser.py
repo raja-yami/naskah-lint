@@ -58,6 +58,46 @@ _MIN_FRAGMENT_LEN = 12
 _PARITY_MIN_PAGES = 3
 _PARITY_MIN_SHARE = 0.6
 
+# --- Batas entri daftar pustaka (hanya dipakai di bagian pustaka) -------------------------
+_PARTICLE_LEAD = r"(?:(?:van|von|de|der|den|di|da|del|la|le|bin|binti|al|el)\s+)*"
+_BIB_NAME = rf"{_PARTICLE_LEAD}[A-ZÀ-Þ][\w'’\-]+(?:\s+[A-ZÀ-Þ][\w'’\-]+){{0,3}}"
+_BIB_YEAR_ANY = re.compile(r"(?:19|20)\d{2}|n\.d\.|t\.t\.")
+_BIB_SKIP_BRACKET = r"(?!(?i:diunduh|diakses|accessed|cited|dikutip|online|internet|serial))"
+# Bentuk awal entri baru: "Nama, I.", "Nama INISIAL. 2017.", "[BPS] ...", "[12]",
+# "Nama. (2022).", "K. Nama," (IEEE), dan "Institusi, “Judul,”".
+_BIB_ENTRY_START: tuple[re.Pattern[str], ...] = (
+    re.compile(rf"^{_BIB_NAME},\s*(?:[A-ZÀ-Þ]\.\s*-?\s*){{1,4}}(?:[,&.\s]|$)"),
+    re.compile(
+        rf"^{_BIB_NAME}\s+[A-ZÀ-Þ]{{1,3}}(?:,\s*{_BIB_NAME}\s+[A-ZÀ-Þ]{{1,3}})*"
+        r"\.\s+(?:19|20)\d{2}"
+    ),
+    re.compile(rf"^\[{_BIB_SKIP_BRACKET}[A-Za-z][^\]]{{0,30}}\][.\s]"),
+    re.compile(r"^\[\d{1,4}\](?:\s|$)"),
+    re.compile(rf"^(?:[A-ZÀ-Þ]\.\s?){{1,3}}{_BIB_NAME}(?:,|\s+and\b)"),
+    re.compile(r"^[^“”\"]{3,120},\w?\s*[“\"]"),
+)
+# Hanya dipercaya bila baris rata kiri (tata letak menggantung): "Nama. (2022)." juga cocok dengan
+# lanjutan judul yang memuat tahun dalam kurung.
+_BIB_ENTRY_START_FLUSH = re.compile(r"^[A-ZÀ-Þ][^()]{2,150}[.,]\s*\(\s*(?:19|20)\d{2}[a-z]?[,)\s]")
+_BIB_YEAR_LEAD = re.compile(r"^(?:19|20)\d{2}[a-z]?\.\s")
+_BIB_LABEL_ONLY = re.compile(r"^\[\d{1,4}\]$")
+_BIB_CONTINUATION = re.compile(
+    r"^(?:https?://|www\.|doi\.org|doi:|10\.\d{4,9}/|\[(?:diunduh|diakses|accessed|cited|dikutip)"
+    r"|tersedia\s+(?:pada|di)\b|available\s+(?:at|from|on)\b|diunduh\b|diakses\b|retrieved\b)",
+    re.IGNORECASE,
+)
+_BIB_URL_FRAGMENT = re.compile(r"^[\w\-./?=&%#:~]+$")
+_BIB_CONNECTOR_END = re.compile(r"(?:[,&;]|\b(?:dan|and))\s*$", re.IGNORECASE)
+_BIB_END_HEADING = re.compile(
+    r"^(?i:appendix|lampiran)(?:\s+(?:[A-Z]|\d{1,2}|[IVX]{1,4}))?\s*[:.\-–]?\s*"
+    r"(?:[A-Z0-9][^.]{0,60})?$"
+)
+_NUMERIC_TOKEN = re.compile(r"^[\d.,:;%×x±+\-–−()]+$|^\(cid:\d+\)$")
+_UNIT_TOKENS = frozenset({"bar", "mpa", "kpa", "pa", "k", "mw", "kw", "kg", "%", "°c", "mm", "cm"})
+_LOWER_PARTICLES = frozenset(
+    {"van", "von", "de", "der", "den", "di", "da", "del", "la", "le", "bin", "binti", "al", "el"}
+)
+
 _COMMON_HEADINGS = frozenset(
     {
         "abstrak",
@@ -415,6 +455,40 @@ def _strip_running_headers_footers(
         cleaned_pages.append(kept)
     return cleaned_pages
 
+def _is_dense_numeric_row(text: str) -> bool:
+    """Baris tabel padat angka ("1.83 1.10 0.57 ...", "50 bar 70 bar 90 bar")."""
+    tokens = text.split()
+    if len(tokens) < 3:
+        return False
+    numeric = sum(1 for t in tokens if _NUMERIC_TOKEN.match(t) or t.lower() in _UNIT_TOKENS)
+    return numeric / len(tokens) >= 0.75 and any(ch.isdigit() for ch in text)
+
+
+def _is_bib_continuation(text: str) -> bool:
+    """Baris lanjutan entri pustaka: URL, "[diunduh", "Tersedia pada", huruf kecil, potongan URL."""
+    stripped = text.strip()
+    if not stripped:
+        return False
+    if _BIB_CONTINUATION.match(stripped):
+        return True
+    first = stripped.split()[0]
+    if first[0].islower() and first not in _LOWER_PARTICLES:
+        return True
+    return bool(
+        " " not in stripped
+        and _BIB_URL_FRAGMENT.match(stripped)
+        and any(ch in stripped for ch in "/-_")
+    )
+
+
+def _is_bib_entry_start(text: str, *, flush_left: bool = False) -> bool:
+    """True bila bentuk awal baris mirip awal entri pustaka baru."""
+    stripped = text.strip()
+    if any(pattern.match(stripped) for pattern in _BIB_ENTRY_START):
+        return True
+    return flush_left and bool(_BIB_ENTRY_START_FLUSH.match(stripped))
+
+
 def _detect_heading(text: str, *, in_bibliography: bool = False) -> tuple[bool, int]:
     stripped = text.strip()
     if len(stripped) < 2 or len(stripped) > 90:
@@ -423,6 +497,8 @@ def _detect_heading(text: str, *, in_bibliography: bool = False) -> tuple[bool, 
         return False, 1  # baris daftar isi, bukan heading
     if is_bibliography_title(stripped):
         return True, 1
+    if in_bibliography and _BIB_END_HEADING.match(stripped) and len(stripped.split()) <= 8:
+        return True, 1  # "Appendix"/"Lampiran" mengakhiri daftar pustaka
     if _BAB_HEADING.match(stripped) and len(stripped.split()) <= 10:
         return True, 1
     num_match = _NUM_HEADING.match(stripped)
@@ -473,12 +549,28 @@ def _should_break(
     median_height: float,
     *,
     in_bibliography: bool,
+    buffer_text: str = "",
 ) -> bool:
     if (
         _detect_heading(prev.text, in_bibliography=in_bibliography)[0]
         or _detect_heading(curr.text, in_bibliography=in_bibliography)[0]
     ):
         return True
+    if in_bibliography:
+        if _BIB_LABEL_ONLY.match(prev.text.strip()):
+            return False  # label "[n]" di kolom kiri ditempel ke entri di sebelahnya
+        if _BIB_LABEL_ONLY.match(curr.text.strip()):
+            return True
+        if _is_bib_continuation(curr.text):
+            return False
+        if _BIB_YEAR_LEAD.match(curr.text) and not _BIB_YEAR_ANY.search(buffer_text):
+            return False  # gaya IPB: baris penulis, lalu baris yang diawali "2017. Judul"
+        if (
+            _is_bib_entry_start(curr.text, flush_left=curr.x0 <= curr.col_x0 + 4.0)
+            and (_BIB_YEAR_ANY.search(buffer_text) or _URL_OR_DOI_TAIL.search(buffer_text))
+            and not _BIB_CONNECTOR_END.search(prev.text)
+        ):
+            return True
     if _LIST_OR_BIB_LEAD.match(curr.text) and not (
         in_bibliography and _PAGE_RANGE_URL_CONT.match(curr.text)
     ):
@@ -513,14 +605,16 @@ def _should_break(
     return bool(prev_width < col_width * 0.65 and _SENTENCE_END.search(prev.text))
 
 
-def _reconstruct_blocks(lines: list[_Line]) -> list[Block]:
+def _reconstruct_blocks(lines: list[_Line]) -> tuple[list[Block], int]:
+    """Susun baris menjadi blok; kembalikan (blok, jumlah baris tabel di pustaka yang dibuang)."""
     if not lines:
-        return []
+        return [], 0
     heights = [max(4.0, line.bottom - line.top) for line in lines]
     median_height = float(median(heights))
 
     blocks: list[Block] = []
     in_bibliography = False
+    dropped_table_rows = 0
     buf_text = ""
     buf_page = lines[0].page
     prev_line: _Line | None = None
@@ -541,11 +635,19 @@ def _reconstruct_blocks(lines: list[_Line]) -> list[Block]:
         buf_text = ""
 
     for line in lines:
+        if in_bibliography and _is_dense_numeric_row(line.text):
+            # Baris tabel yang terselip di bagian pustaka (mis. tabel di bawah satu kolom pustaka
+            # sementara entri berlanjut di kolom sebelahnya). Dibuang tanpa mengakhiri bagian,
+            # supaya entri asli sesudahnya tidak hilang.
+            dropped_table_rows += 1
+            continue
         is_head, head_level = _detect_heading(line.text, in_bibliography=in_bibliography)
         if prev_line is None:
             buf_text = line.text
             buf_page = line.page
-        elif _should_break(prev_line, line, median_height, in_bibliography=in_bibliography):
+        elif _should_break(
+            prev_line, line, median_height, in_bibliography=in_bibliography, buffer_text=buf_text
+        ):
             flush()
             buf_text = line.text
             buf_page = line.page
@@ -564,7 +666,7 @@ def _reconstruct_blocks(lines: list[_Line]) -> list[Block]:
         prev_line = line
 
     flush()
-    return _assign_heading_levels(_demote_list_runs(blocks))
+    return _assign_heading_levels(_demote_list_runs(blocks)), dropped_table_rows
 
 
 def _top_level_number(block: Block) -> int | None:
@@ -702,9 +804,13 @@ class PdfParser(BaseParser):
         cleaned_pages = _strip_running_headers_footers(pages_lines, page_heights)
         cleaned_pages, toc_lines = _drop_toc_lines(cleaned_pages)
         all_lines = [line for page in cleaned_pages for line in page]
-        blocks = _reconstruct_blocks(all_lines)
+        blocks, table_rows = _reconstruct_blocks(all_lines)
 
         warnings: list[str] = []
+        if table_rows:
+            warnings.append(
+                f"{table_rows} baris tabel padat angka di bagian pustaka dilewati dari analisis."
+            )
         if off_page_words:
             warnings.append(
                 f"{off_page_words} kata berada di luar area halaman (kemungkinan layer teks "
@@ -725,5 +831,7 @@ class PdfParser(BaseParser):
                 "page_count": len(pages_words),
                 "is_scanned_pdf": False,
                 "parse_warnings": warnings,
+                # Teks PDF kadang menyatukan dua entri pustaka dalam satu paragraf.
+                "bibliography_split_inline": True,
             },
         )

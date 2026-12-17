@@ -49,7 +49,7 @@ _PLACE_MARKERS = frozenset(
     {
         "tpa", "kota", "kabupaten", "kab", "provinsi", "desa", "kecamatan", "kelurahan",
         "sungai", "gunung", "danau", "pulau", "tragedi", "bencana", "longsor", "peristiwa",
-        "banjir", "gempa", "di", "ke",
+        "banjir", "gempa",
     }
 )  # fmt: skip
 
@@ -562,10 +562,15 @@ class CitationExtractor:
         return title or None
 
     def extract_bibliography(self, document: Document) -> list[Citation]:
-        """Extract structured entries from the Daftar Pustaka / References section."""
+        """Extract structured entries from the Daftar Pustaka / References section.
+
+        Untuk PDF (``metadata["bibliography_split_inline"]``), paragraf pustaka yang menyatukan
+        dua entri dipecah di titik batas entri baru. Entri .docx/.md tidak disentuh.
+        """
         entries: list[Citation] = []
         last_authors: list[str] = []
         source_lines = bool(document.metadata.get("line_numbers_are_source", True))
+        split_inline = bool(document.metadata.get("bibliography_split_inline", False))
         for index in sorted(document.bibliography_paragraph_indices()):
             paragraph = document.paragraphs[index]
             if paragraph.is_heading or not paragraph.text.strip():
@@ -573,14 +578,41 @@ class CitationExtractor:
             if _BIB_SUBHEADING.match(normalize_ws(paragraph.text)):
                 last_authors = []  # sub-judul ("Literatur:", "Peraturan Perundang-Undangan")
                 continue
-            entry = self.parse_reference(paragraph.text, fallback_authors=last_authors)
-            if entry.authors and entry.citation_key:
-                last_authors = list(entry.authors)  # hanya penulis sah yang boleh di-ditto
-            entry.location = SourceLocation(
-                section=paragraph.section,
-                paragraph_index=paragraph.index,
-                line_number=document.paragraph_line(index) if source_lines else None,
-                page_number=paragraph.page_number,
-            )
-            entries.append(entry)
+            texts = split_merged_entries(paragraph.text) if split_inline else [paragraph.text]
+            for text in texts:
+                entry = self.parse_reference(text, fallback_authors=last_authors)
+                if entry.authors and entry.citation_key:
+                    last_authors = list(entry.authors)  # hanya penulis sah yang boleh di-ditto
+                entry.location = SourceLocation(
+                    section=paragraph.section,
+                    paragraph_index=paragraph.index,
+                    line_number=document.paragraph_line(index) if source_lines else None,
+                    page_number=paragraph.page_number,
+                )
+                entries.append(entry)
         return entries
+
+
+_MERGED_START = re.compile(
+    rf"(?<=\.)\s+(?={_PARTICLE_RE}{_NAME}(?:\s{_NAME}){{0,2}},\s*"
+    rf"(?:[A-ZÀ-Þ]\.\s*-?\s*){{1,4}}(?:,|&|\s+\())"
+)
+_ANY_YEAR = re.compile(rf"{_YEAR}|n\.d\.|t\.t\.")
+
+
+def split_merged_entries(text: str) -> list[str]:
+    """Pecah paragraf pustaka yang memuat dua entri atau lebih ("... Research. Isnaini, W., ...").
+
+    Titik pecah hanya sesudah ". " yang diikuti pola awal entri ("Nama, I.") bila bagian
+    sebelumnya sudah memuat tahun dan bagian sesudahnya memuat tahun dalam 300 karakter pertama.
+    """
+    pieces: list[str] = []
+    start = 0
+    for match in _MERGED_START.finditer(text):
+        head = text[start : match.start()]
+        tail = text[match.end() :]
+        if len(head) >= 40 and _ANY_YEAR.search(head) and _ANY_YEAR.search(tail[:300]):
+            pieces.append(head.strip())
+            start = match.end()
+    pieces.append(text[start:].strip())
+    return [piece for piece in pieces if piece]
