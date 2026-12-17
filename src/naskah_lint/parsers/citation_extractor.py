@@ -37,6 +37,19 @@ _NOT_AUTHORS = frozenset(
         "gambar", "tabel", "persamaan", "bab", "figure", "fig", "table", "eq", "equation",
         "pasal", "tahun", "sejak", "pada", "sekitar", "mulai", "hingga", "sampai", "periode",
         "antara", "kurun", "section", "bagian", "halaman", "lampiran",
+        "peneliti", "penulis", "diolah", "olahan",
+    }
+)  # fmt: skip
+# Label sumber tabel/gambar ("Sumber: Data Diolah (2025)", "Peneliti (2025)") bukan sitasi.
+_LABEL_WORDS = frozenset(
+    {"peneliti", "penulis", "diolah", "olahan", "data", "sendiri", "pribadi", "penelitian"}
+)
+# Kata penanda tempat/peristiwa tepat sebelum nama: "TPA Leuwigajah (2005)" bukan sitasi.
+_PLACE_MARKERS = frozenset(
+    {
+        "tpa", "kota", "kabupaten", "kab", "provinsi", "desa", "kecamatan", "kelurahan",
+        "sungai", "gunung", "danau", "pulau", "tragedi", "bencana", "longsor", "peristiwa",
+        "banjir", "gempa", "di", "ke",
     }
 )  # fmt: skip
 
@@ -48,14 +61,19 @@ _BIB_TITLE = re.compile(
 )
 
 _PAREN = re.compile(r"\(([^()]{2,250}?)\)")
+_YTOK = rf"(?:{_YEAR}[a-z]?|n\.d\.|t\.t\.)"
+# Daftar tahun: "2018a,b", "1999, 2000", "2019a, 2019b" (huruf sufiks tunggal, bukan "hlm"/"p.").
+_YLIST = rf"{_YTOK}(?:\s*,\s*(?:{_YTOK}|[a-z](?![\w.])))*"
 _PART = re.compile(
-    rf"^(?P<authors>[^\d()]*?)(?:\s*,\s*|\s+)(?P<year>{_YEAR}[a-z]?|n\.d\.|t\.t\.)(?:\s*[,:]\s*[^()]*)?$"
+    rf"^(?P<authors>[^\d()]*?)(?:\s*,\s*|\s+)(?P<years>{_YLIST})(?:\s*[,:]\s*[^()]*)?$"
 )
 _LEAD_WORDS = re.compile(r"^(?:lihat|see|cf\.?|e\.g\.,?|misalnya|bandingkan)\s+", re.IGNORECASE)
 _NARRATIVE = re.compile(
-    rf"\b({_NAME})(?:\s+(?:dkk\.?|et\s+al\.?|(?:&|dan|and)\s+{_NAME}))?\s*"
-    rf"\(\s*({_YEAR}[a-z]?)(?:\s*[,:][^)]*)?\)"
+    rf"\b(?P<name>{_NAME})(?:\s+(?:dkk\.?|et\s+al\.?|(?:&|dan|and)\s+{_NAME}))?,?\s*"
+    rf"\(\s*(?P<years>{_YLIST})(?:\s*[,:][^)]*)?\)"
 )
+_PREV_WORD = re.compile(r"([\w'’]+)\s+$")
+_LABEL_PREFIX = re.compile(r"(?:sumber|keterangan|catatan)\s*:\s*(?:[\w'’]+\s+){0,3}$", re.I)
 _NUMERIC = re.compile(r"\[\s*(\d{1,3}(?:\s*[,;\u2013\u2014\-]\s*\d{1,3})*)\s*\]")
 _SPLIT_AUTHORS = re.compile(r"\s*(?:&|\bdan\b|\band\b|,|;)\s*", re.IGNORECASE)
 _ET_AL = re.compile(r"\s+(?:dkk\.?|et\s+al\.?)\s*$", re.IGNORECASE)
@@ -116,8 +134,10 @@ def make_key(surname_phrase: str, year: str) -> str | None:
     words = _ET_AL.sub("", surname_phrase.strip(" .,;&")).split()
     if not words:
         return None
-    surname = re.sub(r"[^a-z0-9]", "", ascii_fold(words[-1]))
+    surname = re.sub(r"[^a-z0-9]", "", ascii_fold(re.sub(r"['’]s$", "", words[-1])))
     year_key = re.sub(r"[^a-z0-9]", "", year.lower())
+    if year_key == "tt":  # "t.t." (tanpa tahun) disetarakan dengan "n.d."
+        year_key = "nd"
     if not surname or not year_key:
         return None
     return f"{surname}{year_key}"
@@ -126,6 +146,20 @@ def make_key(surname_phrase: str, year: str) -> str | None:
 def _split_authors(authors: str) -> list[str]:
     cleaned = _ET_AL.sub("", authors.strip(" ,;"))
     return [a.strip() for a in _SPLIT_AUTHORS.split(cleaned) if a.strip()]
+
+
+def _expand_years(year_list: str) -> list[str]:
+    """Expand "2018a,b" / "1999, 2000" / "2019a, 2019b" into one year token per citation."""
+    years: list[str] = []
+    digits = ""
+    for token in re.split(r"\s*,\s*", year_list.strip()):
+        if len(token) == 1 and token.isalpha() and digits:
+            years.append(digits + token)
+            continue
+        years.append(token)
+        head = re.match(r"\d{4}", token)
+        digits = head.group(0) if head else ""
+    return years
 
 
 def _expand_numbers(raw: str) -> list[str]:
@@ -161,28 +195,37 @@ class CitationExtractor:
                 continue
             produced = False
             for part in inner.split(";"):
-                citation = self._parse_parenthetical_part(part)
-                if citation is not None:
+                for citation in self._parse_parenthetical_part(part):
                     found.append((match.start(), match.end(), citation))
                     produced = True
             if produced:
                 taken.append((match.start(), match.end()))
 
         for match in _NARRATIVE.finditer(text):
-            if match.group(1).lower() in _NOT_AUTHORS or overlaps(match.start(), match.end()):
+            surname = match.group("name")
+            if surname.lower() in _NOT_AUTHORS or overlaps(match.start(), match.end()):
                 continue
-            surname, year = match.group(1), match.group(2)
-            key = make_key(surname, year)
-            if key is None:
+            before = text[: match.start()]
+            if _LABEL_PREFIX.search(before) and surname.lower() in _LABEL_WORDS:
                 continue
-            citation = Citation(
-                raw_text=match.group(0),
-                citation_key=key,
-                authors=[surname],
-                year=int(year[:4]),
-            )
-            found.append((match.start(), match.end(), citation))
-            taken.append((match.start(), match.end()))
+            previous = _PREV_WORD.search(before)
+            if previous and previous.group(1).lower() in _PLACE_MARKERS:
+                continue
+            produced = False
+            for year in _expand_years(match.group("years")):
+                key = make_key(surname, year)
+                if key is None:
+                    continue
+                citation = Citation(
+                    raw_text=match.group(0),
+                    citation_key=key,
+                    authors=[surname],
+                    year=int(year[:4]) if year[:4].isdigit() else None,
+                )
+                found.append((match.start(), match.end(), citation))
+                produced = True
+            if produced:
+                taken.append((match.start(), match.end()))
 
         for match in _NUMERIC.finditer(text):
             if overlaps(match.start(), match.end()):
@@ -199,29 +242,35 @@ class CitationExtractor:
         found.sort(key=lambda item: item[0])
         return [(start, citation) for start, _end, citation in found]
 
-    def _parse_parenthetical_part(self, part: str) -> Citation | None:
+    def _parse_parenthetical_part(self, part: str) -> list[Citation]:
         part = _LEAD_WORDS.sub("", part.strip())
         match = _PART.match(part)
         if not match:
-            return None
+            return []
         authors_raw = match.group("authors").strip(" ,")
-        year = match.group("year")
         words = authors_raw.split()
         if not words or len(words) > 12:
-            return None
+            return []
         first = words[0]
         if first.lower() in _NOT_AUTHORS:
-            return None
+            return []
         if not (first[0].isupper() or first.lower() in _PARTICLES):
-            return None
+            return []
+        if all(w.strip(".,").lower() in _LABEL_WORDS for w in words):
+            return []  # label tabel/gambar: "(Peneliti, 2025)", "(Data Diolah, 2025)"
         names = _split_authors(authors_raw)
         if not names:
-            return None
-        key = make_key(names[0], year)
-        if key is None:
-            return None
-        year_int = int(year[:4]) if year[:4].isdigit() else None
-        return Citation(raw_text=part, citation_key=key, authors=names, year=year_int)
+            return []
+        citations: list[Citation] = []
+        for year in _expand_years(match.group("years")):
+            key = make_key(names[0], year)
+            if key is None:
+                continue
+            year_int = int(year[:4]) if year[:4].isdigit() else None
+            citations.append(
+                Citation(raw_text=part, citation_key=key, authors=names, year=year_int)
+            )
+        return citations
 
     def extract_in_text(self, document: Document) -> list[Citation]:
         """Extract author-year (APA/Harvard) and numeric (IEEE) citations from the body.
