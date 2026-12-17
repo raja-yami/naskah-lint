@@ -33,14 +33,13 @@ def test_makalah_sosial_flags_only_the_uncited_study_in_pembahasan(
 def test_makalah_hukum_with_footnotes_is_not_spammed(rules_dir: Path, tmp_path: Path) -> None:
     found = audit("makalah_hukum_footnote.md", "makalah", rules_dir, tmp_path)
     ground = [i for i in found if i.rule_id == "GROUND-001"]
-    # Paragraf berfootnote tercakup; putusan MK dibatalkan oleh rujukan hukum.
-    assert ground == []
-    # Tidak ada sitasi in-text formal, jadi kedua entri tampak tak dikutip, tetapi turun ke
-    # INFO karena dokumen punya penanda catatan kaki.
-    cite002 = [i for i in found if i.rule_id == "CITE-002"]
-    assert len(cite002) == 2
-    assert {i.severity for i in cite002} == {Severity.INFO}
-    assert all("sitasi in-text formal" in i.message for i in cite002)
+    # v0.2b: isi [^n] dibaca. [^1] Hadikusuma, [^2] Sumardjono, [^4] Ibid. (= Sumardjono)
+    # menahan paragrafnya; putusan MK dibatalkan oleh rujukan hukum. [^3] hanya catatan
+    # penjelasan ("Data diolah ..."), jadi klaim "35 persen" di paragrafnya kini ditandai.
+    assert len(ground) == 1
+    assert "35 persen" in (ground[0].excerpt or "")
+    # Kedua entri dikutip lewat catatan kaki, jadi tidak ada CITE-002.
+    assert [i for i in found if i.rule_id == "CITE-002"] == []
 
 
 def test_laporan_praktikum_has_no_false_positives(rules_dir: Path, tmp_path: Path) -> None:

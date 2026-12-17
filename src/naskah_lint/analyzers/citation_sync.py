@@ -160,7 +160,11 @@ class CitationSyncAnalyzer:
                 )
             )
 
-        has_footnotes = bool(document.metadata.get("footnote_paragraphs"))
+        # Penanda catatan kaki hanya menurunkan CITE-002 bila ISI catatan tidak terbaca; bila
+        # terbaca, sitasi di dalamnya sudah ikut dicocokkan seperti sitasi in-text biasa.
+        has_footnotes = bool(document.metadata.get("footnote_paragraphs")) and not bool(
+            document.metadata.get("footnote_content_readable", False)
+        )
         for entry in keyed:
             assert entry.citation_key is not None
             if entry.citation_key not in cited_keys:

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
@@ -25,7 +25,9 @@ class Block:
     level: int = 1
     line: int | None = None
     page: int | None = None
-    footnote_refs: int = 0  # jumlah penanda catatan kaki/akhir di blok ini (hanya penanda)
+    footnote_refs: int = 0  # jumlah penanda catatan kaki/akhir di blok ini
+    # isi catatan yang terbaca, menurut urutan rujukan di blok ini
+    footnote_notes: list[str] = field(default_factory=list)
 
 
 class BaseParser(ABC):
@@ -51,6 +53,7 @@ def assemble_document(
     raw_text: str | None = None,
     title: str | None = None,
     metadata: dict[str, Any] | None = None,
+    footnotes_readable: bool = False,
 ) -> Document:
     """Turn parser blocks into a Document (sections, bibliography split, citations).
 
@@ -63,6 +66,7 @@ def assemble_document(
     heading_levels: dict[int, int] = {}
     paragraph_lines: dict[int, int] = {}
     footnote_paragraphs: list[int] = []
+    footnote_notes: dict[int, list[str]] = {}
     current: Section | None = None
     section_title: str | None = None
 
@@ -104,6 +108,8 @@ def assemble_document(
             paragraph_lines[index] = block.line
         if block.footnote_refs > 0:
             footnote_paragraphs.append(index)
+        if block.footnote_notes:
+            footnote_notes[index] = list(block.footnote_notes)
 
     source_lines = raw_text is not None
     if raw_text is None:
@@ -120,6 +126,11 @@ def assemble_document(
             "bibliography_paragraph_indices": sorted(bib_indices),
             "equations": equations,
             "footnote_paragraphs": footnote_paragraphs,
+            # True bila ISI catatan kaki/akhir terbaca (DOCX, Markdown); sitasi di dalamnya
+            # dihitung sebagai sitasi di paragraf perujuk. PDF tidak pernah terbaca.
+            "footnote_content_readable": bool(footnotes_readable)
+            and fmt not in {DocumentFormat.PDF, DocumentFormat.UNKNOWN},
+            "footnote_notes": footnote_notes,
             # PDF: angka superskrip tidak bisa dibedakan dari angka biasa, jadi penanda
             # catatan kaki tidak dapat dideteksi dan analisis klaim harus lebih konservatif.
             "footnote_detection": (
@@ -154,4 +165,11 @@ def assemble_document(
     extractor = CitationExtractor()
     document.in_text_citations = extractor.extract_in_text(document)
     document.bibliography_entries = extractor.extract_bibliography(document)
+    document.metadata["footnote_citation_paragraphs"] = sorted(
+        {
+            c.location.paragraph_index
+            for c in document.in_text_citations
+            if c.from_footnote and c.location is not None and c.location.paragraph_index is not None
+        }
+    )
     return document

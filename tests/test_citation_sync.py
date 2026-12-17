@@ -103,17 +103,40 @@ def test_cite_002_wording_mentions_formal_in_text_citation() -> None:
     assert "catatan kaki" not in issue.message
 
 
-def test_cite_002_drops_to_info_when_document_has_footnote_markers() -> None:
-    doc = parse(
-        "# T\n\nIsi (Sari, 2020) dan klaim lain[^1].\n\n[^1]: Wijaya, 2018.\n\n"
-        "## Daftar Pustaka\n\nSari, D. (2020). A. J.\nWijaya, B. (2018). Dasar kinetika. Penerbit.\n"
-    )
+def test_cite_002_drops_to_info_only_when_footnote_content_is_unreadable() -> None:
+    # v0.2b: penanda tanpa isi terbaca (mis. footnotes.xml rusak) tetap menurunkan ke INFO.
+    from naskah_lint.models.schemas import DocumentFormat
+    from naskah_lint.parsers.base import Block, assemble_document
+
+    blocks = [
+        Block("T", "heading"),
+        Block("Isi (Sari, 2020) dan klaim lain.", footnote_refs=1),
+        Block("Daftar Pustaka", "heading"),
+        Block("Sari, D. (2020). A. J."),
+        Block("Wijaya, B. (2018). Dasar kinetika. Penerbit."),
+    ]
+    doc = assemble_document(Path("t.docx"), DocumentFormat.DOCX, "id", blocks)
     assert doc.metadata["footnote_paragraphs"]
+    assert doc.metadata["footnote_content_readable"] is False
     issue = next(i for i in CitationSyncAnalyzer().analyze(doc) if i.rule_id == "CITE-002")
     assert issue.severity.value == "info"
     assert "sitasi in-text formal" in issue.message
     assert "catatan kaki" in issue.message
     assert issue.evidence["footnotes_present"] is True
+
+
+def test_readable_footnote_content_is_matched_instead_of_softening_cite_002() -> None:
+    # v0.2b: isi [^n] dibaca; sitasi di dalamnya mencocokkan entri, entri lain tetap WARNING.
+    doc = parse(
+        "# T\n\nIsi (Sari, 2020) dan klaim lain[^1].\n\n[^1]: Wijaya, 2018.\n\n"
+        "## Daftar Pustaka\n\nSari, D. (2020). A. J.\nWijaya, B. (2018). Dasar kinetika. Penerbit.\n"
+        "Putra, C. (2019). Tidak dikutip. Penerbit.\n"
+    )
+    assert doc.metadata["footnote_content_readable"] is True
+    cite002 = [i for i in CitationSyncAnalyzer().analyze(doc) if i.rule_id == "CITE-002"]
+    assert [i.evidence["key"] for i in cite002] == ["putra2019"]
+    assert cite002[0].severity.value == "warning"
+    assert cite002[0].evidence["footnotes_present"] is False
 
 
 # ---- v0.2a.1 Tahap 2: alias singkatan eksplisit dan pengecualian regulasi ---------------

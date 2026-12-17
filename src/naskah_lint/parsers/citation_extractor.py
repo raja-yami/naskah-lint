@@ -122,6 +122,36 @@ _BIB_SUBHEADING = re.compile(
     re.IGNORECASE,
 )
 _QUOTED_TITLE = re.compile(r"[\"\u201c](.+?)[,.]?[\"\u201d]")
+# Catatan kaki/akhir: "Ibid.", "Op. cit.", "Loc. cit.", dan gaya hukum
+# "Nama, Judul (Kota: Penerbit, 2014)".
+_IBID = re.compile(r"^\s*(?:(?i:ibid(?:em)?)\b|Id\.)")
+_OP_CIT = re.compile(
+    rf"^\s*(?:(?P<a>{_PARTICLE_RE}{_NAME}(?:\s+{_NAME}){{0,3}})\s*,?\s+)?"
+    r"(?i:op\.?\s*cit|loc\.?\s*cit)\b"
+)
+_LEGAL_PAREN = re.compile(
+    rf"^\s*(?P<a>{_PARTICLE_RE}{_NAME}(?:\s+{_NAME}){{0,3}}"
+    rf"(?:\s+(?:dan|and|&)\s+{_NAME}(?:\s+{_NAME}){{0,2}})?)\s*,\s*"
+    rf"(?P<t>[^()]{{3,200}}?)\s*\([^():]{{2,60}}:[^()]*?(?P<y>{_YEAR}[a-z]?)[^()]*\)"
+)
+_EDITION_YEAR = re.compile(rf"^(?:[a-z]+\s+){{1,3}}({_YEAR})\.?$")
+_KEY_SURNAME = re.compile(rf"^(.*?)(?:{_YEAR}[a-z]?|nd)$")
+
+
+def _surname_key(phrase: str) -> str:
+    """Kunci nama belakang (huruf kecil tanpa aksen) dari frasa nama penulis."""
+    words = phrase.strip(" .,;").split()
+    return re.sub(r"[^a-z0-9]", "", ascii_fold(words[-1])) if words else ""
+
+
+def _key_surname(key: str | None) -> str:
+    match = _KEY_SURNAME.match(key or "")
+    return match.group(1) if match else ""
+
+
+def _copy_citation(source: Citation, raw_text: str) -> Citation:
+    """Salin sitasi yang dirujuk ulang oleh "Ibid."/"Op. cit." dengan teks catatan baru."""
+    return source.model_copy(update={"raw_text": raw_text, "from_footnote": True})
 
 
 def is_bibliography_title(text: str) -> bool:
@@ -337,7 +367,149 @@ class CitationExtractor:
                     char_offset=offset,
                 )
                 results.append(citation)
+        results.extend(self._extract_from_notes(document))
         return results
+
+    # ---- catatan kaki / akhir ------------------------------------------------------
+
+    def _extract_from_notes(self, document: Document) -> list[Citation]:
+        """Sitasi dari isi catatan kaki/akhir, dihitung di paragraf yang merujuknya.
+
+        Catatan diproses menurut urutan rujukan di naskah supaya ``Ibid.`` (catatan
+        sebelumnya) dan ``Op. cit.``/``Loc. cit.`` (penulis yang sama sebelumnya) terselesaikan.
+        """
+        raw_notes = document.metadata.get("footnote_notes") or {}
+        if not raw_notes:
+            return []
+        source_lines = bool(document.metadata.get("line_numbers_are_source", True))
+        previous: list[Citation] = []
+        by_surname: dict[str, Citation] = {}
+        results: list[Citation] = []
+        for index in sorted(int(i) for i in raw_notes):
+            paragraph = document.paragraphs[index]
+            for note in raw_notes.get(index, raw_notes.get(str(index), [])):
+                found = self.note_citations(note, previous, by_surname)
+                for citation in found:
+                    citation.from_footnote = True
+                    citation.location = SourceLocation(
+                        section=paragraph.section,
+                        paragraph_index=paragraph.index,
+                        line_number=document.paragraph_line(index) if source_lines else None,
+                        page_number=paragraph.page_number,
+                        char_offset=0,
+                    )
+                    surname = _key_surname(citation.citation_key)
+                    if surname:
+                        by_surname[surname] = citation
+                results.extend(found)
+                if found:
+                    previous = found
+        return results
+
+    def note_citations(
+        self,
+        note: str,
+        previous: Sequence[Citation] = (),
+        by_surname: dict[str, Citation] | None = None,
+    ) -> list[Citation]:
+        """Sitasi dalam satu isi catatan: gaya APA, "Ibid.", "Op. cit.", dan gaya hukum."""
+        text = normalize_ws(note)
+        if not text:
+            return []
+        short = text if len(text) <= 120 else text[:117] + "..."
+        by_surname = by_surname if by_surname is not None else {}
+
+        if _IBID.match(text):
+            return [_copy_citation(c, short) for c in previous]
+        op_cit = _OP_CIT.match(text)
+        if op_cit:
+            author = op_cit.group("a")
+            target = (
+                by_surname.get(_surname_key(author))
+                if author
+                else (previous[0] if previous else None)
+            )
+            return [_copy_citation(target, short)] if target is not None else []
+
+        if _LEGAL_PAREN.match(_LEAD_WORDS.sub("", text)):
+            # "Nama, Judul (Kota: Penerbit, 2008)": isi kurung adalah penerbit, bukan penulis.
+            return self._legal_note_citation(text, short)
+        parsed = [citation for _o, citation in self.find_citations(text) if citation.citation_key]
+        if parsed:
+            for citation in parsed:
+                citation.raw_text = citation.raw_text[:120]
+            return parsed
+        legal = self._legal_note_citation(text, short)
+        if legal:
+            return legal
+        return self._reference_note_citation(text, short)
+
+    def _reference_note_citation(self, text: str, short: str) -> list[Citation]:
+        """Catatan berisi entri pustaka lengkap ("Nama, I., & Nama, I. (2020). Judul ...")."""
+        entry = self.parse_reference(_LEAD_WORDS.sub("", text))
+        if not (entry.citation_key and entry.authors and entry.year):
+            return []
+        first_segment = ascii_fold(_LEAD_WORDS.sub("", text).split(",", 1)[0]).lower()
+        if _key_surname(entry.citation_key) not in re.sub(r"[^a-z0-9]", "", first_segment):
+            return []  # nama pada kunci harus berasal dari segmen penulis di awal catatan
+        return [
+            Citation(
+                raw_text=short,
+                citation_key=entry.citation_key,
+                authors=entry.authors,
+                year=entry.year,
+                title=entry.title,
+            )
+        ]
+
+    def _legal_note_citation(self, text: str, short: str) -> list[Citation]:
+        """Gaya hukum: "Nama, Judul, Penerbit, Kota, Tahun, hlm. N"
+        atau "Nama, Judul (Kota: Penerbit, 2014)"."""
+        body = _LEAD_WORDS.sub("", text)
+        paren = _LEGAL_PAREN.match(body)
+        if paren:
+            names = [
+                self._person_surname_phrase(part)
+                for part in re.split(r"\s+(?:dan|and)\s+|\s*&\s*", paren.group("a"))
+            ]
+            authors = [n for n in names if n]
+            key = make_key(authors[0], paren.group("y")) if authors else None
+            if key:
+                return [
+                    Citation(
+                        raw_text=short,
+                        citation_key=key,
+                        authors=authors,
+                        year=int(paren.group("y")[:4]),
+                        title=paren.group("t").strip(" .,"),
+                    )
+                ]
+        comma = self._parse_comma_style(body)
+        if comma is None:
+            # "Nama, Judul, Penerbit, edisi revisi 2009, hlm. 110": tahun menempel pada
+            # keterangan edisi/cetakan berhuruf kecil.
+            segs = [s.strip() for s in body.split(",")]
+            first = segs[0] if segs else ""
+            if re.fullmatch(rf"{_NAME}(?:\s+{_NAME}){{0,3}}", first):
+                for seg in segs[2:]:
+                    edition = _EDITION_YEAR.match(seg)
+                    if edition:
+                        comma = (edition.group(1), [first], [], segs[1].strip(" .") or None)
+                        break
+        if comma is not None:
+            year, authors, _aliases, title = comma
+            key = make_key(authors[0], year) if authors else None
+            if key:
+                return [
+                    Citation(
+                        raw_text=short,
+                        citation_key=key,
+                        authors=authors,
+                        year=int(year[:4]),
+                        title=title,
+                    )
+                ]
+        return []
 
     # ---- bibliography ------------------------------------------------------------
 
@@ -548,7 +720,8 @@ class CitationExtractor:
                         authors.append(other)
         elif first:
             return None  # bukan pola penulis ("...", huruf kecil): biarkan jalur lain
-        title_seg = segs[year_idx + 1] if year_idx == end else segs[end]
+        title_idx = year_idx + 1 if year_idx == end else end
+        title_seg = segs[title_idx] if title_idx < len(segs) else ""
         title = title_seg.strip(' .,*_"\u201c\u201d') or None
         return year, authors, aliases, title
     @staticmethod

@@ -378,7 +378,16 @@ def test_markdown_footnote_markers_and_definitions() -> None:
     assert not any("Isi catatan kaki" in t or "Catatan kedua" in t for t in texts)
     assert texts[-1] == "Paragraf penutup setelah definisi."
     assert doc.metadata["footnote_detection"] == "reliable"
-    assert doc.in_text_citations == []  # definisi footnote tidak dibaca
+    # v0.2b: isi definisi dibaca (termasuk baris lanjutan) dan dipetakan ke paragraf perujuk.
+    assert doc.metadata["footnote_content_readable"] is True
+    notes = doc.metadata["footnote_notes"][1]
+    assert notes[0].startswith("Isi catatan kaki pertama") and "lanjutan" in notes[0]
+    assert notes[1] == "Catatan kedua."
+    assert [(c.citation_key, c.from_footnote) for c in doc.in_text_citations] == [
+        ("sari2020", True)
+    ]
+    assert doc.in_text_citations[0].location is not None
+    assert doc.in_text_citations[0].location.paragraph_index == 1
 
 
 def test_docx_detects_footnote_and_endnote_references(tmp_path: Path) -> None:

@@ -37,15 +37,16 @@ Naskah (.md / .docx / .pdf) + rules/*.yaml    (.tex dan ./refs/*.pdf: roadmap)
 | `config.py` | Aktif | `ProfileConfig` (termasuk `grounding_rule_files`, `grounding_exempt_*`, `duplication_exempt_sections`), `RuntimeConfig`, `SlopRule`/`RuleFile`, `GroundingPattern`/`GroundingRuleFile` (validasi ketat: `extra="forbid"`, regex diuji saat dimuat, `id` unik, pemicu wajib punya `suggestion`), `load_grounding_patterns`, `resolve_rules_dir`. |
 | `textutils.py` | Aktif | Pemisah kalimat (paham singkatan `dkk.`, `hlm.`), statistik panjang kalimat, `make_excerpt`. |
 | `pipeline.py` | Aktif | Orkestrasi parser, analyzer, dan laporan. |
-| `parsers/base.py` | Aktif | `BaseParser`, `Block` (termasuk `footnote_refs`), dan `assemble_document()` (bagian, pemisahan daftar pustaka, ekstraksi sitasi, metadata catatan kaki). |
-| `parsers/markdown_parser.py` | Aktif | `.md`: heading, paragraf, daftar, blockquote, persamaan `$$`, penanda catatan kaki `[^n]` (definisinya dilewati), front matter/kode/tabel dilewati. |
-| `parsers/docx_parser.py` | Aktif (best-effort) | Heading dari style, kutipan blok dari style `Quote`, persamaan OMML dicatat, penanda `w:footnoteReference`/`w:endnoteReference` dicatat per paragraf (isi catatan kaki belum dibaca); tabel dilewati. |
+| `parsers/base.py` | Aktif | `BaseParser`, `Block` (termasuk `footnote_refs` dan `footnote_notes`), dan `assemble_document()` (bagian, pemisahan daftar pustaka, ekstraksi sitasi, metadata catatan kaki). |
+| `parsers/markdown_parser.py` | Aktif | `.md`: heading, paragraf, daftar, blockquote, persamaan `$$`, penanda catatan kaki `[^n]` (isi definisinya dibaca dan dipetakan ke paragraf perujuk, tidak menjadi paragraf), front matter/kode/tabel dilewati. |
+| `parsers/docx_parser.py` | Aktif (best-effort) | Heading dari style, lalu `w:outlineLvl`, lalu heuristik ketat untuk paragraf tanpa style (pendek, tanpa titik akhir, seluruhnya tebal atau font > median isi, DAN berpola `BAB I`/`1.2 Judul`/judul baku; >= 3 butir bernomor berurutan dianggap daftar). Kutipan blok dari style `Quote`, persamaan OMML dicatat, isi `footnotes.xml`/`endnotes.xml` dibaca lewat part python-docx dan dipetakan ke paragraf perujuk; tabel dilewati. |
+| `parsers/headings.py` | Aktif (v0.2b) | Pola heading bernomor/baku bersama PDF dan DOCX, penurunan butir daftar bernomor, penataan level heading bernomor. |
 | `langdetect.py` | Aktif (v0.2a.1) | Deteksi bahasa offline (Indonesia/Inggris) dari hitungan kata fungsi; hasil `"id"`, `"en"`, atau `"auto"` bila ragu. Dipanggil `assemble_document()` saat `--lang auto`. |
 | `parsers/citation_extractor.py` | Aktif (heuristik) | In-text APA/Harvard/IEEE dan entri daftar pustaka. |
 | `parsers/pdf_parser.py` | Aktif (best-effort) | Ekstraksi per halaman via `pdfplumber` (MIT), urutan baca 2-kolom *best-effort*, pembersihan *running header/footer* (zona atas/bawah, paritas genap/ganjil, kop surat dengan posisi konsisten), pembuangan baris daftar isi bertitik-titik dan kata di luar area halaman (keduanya dicatat di parse_warnings), toleransi celah kata proporsional ukuran font (x_tolerance_ratio 0,20), heading bernomor sadar-konteks (nomor mundur menjadi anak; >= 3 butir bernomor berurutan tanpa isi digabung jadi paragraf), *de-hyphenation*, batas entri pustaka dari bentuk awal baris (penggabungan baris lanjutan, label `[n]`, pembuangan baris tabel padat angka, `Appendix`/`Lampiran` mengakhiri pustaka; v0.2b), dan peringatan aman untuk PDF scan (tanpa OCR). Penanda catatan kaki tidak dapat dideteksi. |
 | `parsers/latex_parser.py` | Stub | Memunculkan `NotImplementedError`; CLI memberi pesan jujur. |
 | `analyzers/slop_linter.py` | Aktif | Frasa, regex, klaster transisi, burstiness, metrik per bagian. |
-| `analyzers/citation_sync.py` | Aktif | Sitasi yatim dua arah (`CITE-001`), entri tidak ditemukan sebagai sitasi in-text formal (`CITE-002`, turun ke `INFO` bila ada penanda catatan kaki), duplikat, gaya tidak cocok. |
+| `analyzers/citation_sync.py` | Aktif | Sitasi yatim dua arah (`CITE-001`), entri tidak ditemukan sebagai sitasi in-text formal (`CITE-002`, turun ke `INFO` hanya bila ada penanda catatan kaki yang isinya tidak terbaca), duplikat, gaya tidak cocok. |
 | `analyzers/internal_grounding.py` | Aktif (v0.2a) | `GROUND-001`: klaim empiris/rujukan studi tanpa sitasi in-text formal. Heuristik, offline. |
 | `analyzers/internal_similarity.py` | Aktif (v0.2a) | `SIM-001`: duplikasi internal antar paragraf (n-gram 8 kata + `rapidfuzz`), satu temuan per pasangan paragraf. |
 | `analyzers/_common.py` | Aktif (v0.2a) | Pembantu bersama: rantai judul bagian (pewarisan pengecualian ke subbab), paragraf prosa, lokasi. |
@@ -61,7 +62,10 @@ Naskah (.md / .docx / .pdf) + rules/*.yaml    (.tex dan ./refs/*.pdf: roadmap)
   - `paragraph_lines`: nomor baris awal tiap paragraf.
   - `line_numbers_are_source`: `True` untuk Markdown. Untuk `.docx` dan `.pdf` nilainya `False`, sehingga laporan memakai "paragraf N" (dan `hlm. N` untuk PDF) dan bukan nomor baris palsu.
   - `bibliography_paragraph_indices`, `bibliography_heading_index`, `equations`, `parse_warnings`.
-  - `footnote_paragraphs`: indeks paragraf yang memuat penanda catatan kaki/akhir (hanya penanda, bukan isinya).
+  - `footnote_paragraphs`: indeks paragraf yang memuat penanda catatan kaki/akhir.
+  - `footnote_notes`: `{indeks paragraf: [isi catatan]}` menurut urutan rujukan (DOCX, Markdown).
+  - `footnote_content_readable`: `True` bila isi catatan terbaca. Sitasi dari isi catatan masuk `in_text_citations` dengan `from_footnote=True` di paragraf perujuk; `Ibid.` merujuk catatan bersitasi sebelumnya, `Op. cit.`/`Loc. cit.` merujuk penulis yang sama sebelumnya.
+  - `footnote_citation_paragraphs`: paragraf yang punya sitasi dari isi catatan.
   - `footnote_detection`: `"reliable"` (Markdown, `.docx`) atau `"unavailable"` (PDF dan format tak dikenal). Bila `"unavailable"`, analisis klaim bersikap lebih konservatif.
 - Bagian daftar pustaka dikenali dari heading `Daftar Pustaka` / `Referensi` / `References` / `Bibliography` (atau baris pendek berjudul sama bila file tidak memakai style heading). Bagian ini dikecualikan dari pemeriksaan prosa dan sitasi in-text.
 - Kunci pencocokan sitasi: nama belakang penulis pertama + tahun (`sari2020`) atau nomor untuk IEEE (`3`). Tahun `n.d.` dan `t.t.` memakai kunci yang sama (`rrind`). Sitasi multi-tahun (`Hansen 2018a,b`) menghasilkan satu `Citation` per tahun.
@@ -81,13 +85,13 @@ Dua analyzer ini hanya memerlukan satu file draf. Tidak ada akses `./refs/` dan 
 
 **`GROUND-001` (`InternalGroundingAnalyzer`)** bekerja per paragraf prosa:
 
-1. Lewati heading, kutipan blok, daftar pustaka, paragraf pendek (`grounding_min_words`, default 12), dan paragraf yang memiliki sitasi in-text formal atau penanda catatan kaki.
+1. Lewati heading, kutipan blok, daftar pustaka, paragraf pendek (`grounding_min_words`, default 12), dan paragraf yang memiliki sitasi in-text formal (termasuk sitasi dari isi catatan kaki). Penanda catatan kaki saja hanya menahan bila isi catatan tidak terbaca (catatan penjelasan tanpa sitasi tidak menahan).
 2. Lewati paragraf di bagian yang dikecualikan profil (`grounding_exempt_sections`). Pencocokan memakai rantai judul dari bab induk sehingga subbab mewarisi pengecualian. `grounding_exempt_numeric_sections` hanya membebaskan pemicu angka.
 3. Cari pemicu `external_study` dan `numeric_claim` per kalimat. Rujukan diri, rujukan silang, dan rujukan hukum pada kalimat yang sama membatalkan pemicu studi. Pemicu angka dibatalkan bila paragraf memuat rujukan diri atau silang (data sendiri, "Tabel 2"), atau kalimatnya memuat rujukan hukum.
    - Pemicu kembar bahasa (`GRD-ID-NUM-001` dan `GRD-EN-NUM-001` pada teks yang sama) dilebur menjadi satu pemicu. Angka yang cocok dengan pola `numeric_ignore` (taraf signifikansi, nama perlakuan) tidak dihitung.
    - Kalimat berisi derau simbol (>= 4 simbol dan simbol/huruf >= 0,4, khas teks rumus PDF yang korup) dilewati seluruhnya.
 4. Severity `INFO`. `WARNING` hanya bila sinyal studi dan angka muncul bersamaan pada dokumen non-PDF.
-5. Bila naskah tidak memiliki sitasi in-text dan tidak ada penanda catatan kaki, hanya satu catatan `INFO` tingkat dokumen yang dikeluarkan (bukan per paragraf). Catatan itu menyebut dua kemungkinan: belum ada sitasi, atau gaya sitasi belum dikenali.
+5. Bila naskah tidak memiliki sitasi in-text dan tidak ada penanda catatan kaki yang isinya tak terbaca, hanya satu catatan `INFO` tingkat dokumen yang dikeluarkan (bukan per paragraf). Catatan itu menyebut dua kemungkinan: belum ada sitasi, atau gaya sitasi belum dikenali.
 6. Jumlah temuan dibatasi `internal_max_issues` (default 25); sisanya dirangkum di `notes` laporan.
 
 **`SIM-001` (`InternalDuplicationAnalyzer`)**:

@@ -125,7 +125,8 @@ class InternalGroundingAnalyzer:
             for c in document.in_text_citations
             if c.location is not None and c.location.paragraph_index is not None
         }
-        covered.update(int(i) for i in document.metadata.get("footnote_paragraphs", []))
+        marker_paragraphs = _marker_only_paragraphs(document)
+        covered.update(marker_paragraphs)
         paths = section_paths(document)
 
         candidates: list[_Candidate] = []
@@ -146,7 +147,7 @@ class InternalGroundingAnalyzer:
         # Tanpa satu pun sitasi in-text/catatan kaki yang terbaca, per-paragraf tidak bermakna:
         # semua paragraf berklaim akan tampak "tanpa sitasi", baik karena naskah memang tanpa
         # sitasi maupun karena gaya sitasinya tidak dikenali.
-        if not document.in_text_citations and not document.metadata.get("footnote_paragraphs"):
+        if not document.in_text_citations and not marker_paragraphs:
             return [self._document_level_issue(document, candidates)]
 
         is_pdf = document.format == DocumentFormat.PDF
@@ -276,6 +277,17 @@ class InternalGroundingAnalyzer:
             ),
             evidence={"candidate_paragraphs": len(candidates), "scope": "document"},
         )
+
+
+def _marker_only_paragraphs(document: Document) -> set[int]:
+    """Paragraf yang ditahan hanya oleh PENANDA catatan kaki karena isinya tidak terbaca.
+
+    Bila isi catatan terbaca (DOCX/Markdown), sitasi di dalamnya sudah masuk
+    ``in_text_citations`` pada paragraf perujuk, dan catatan penjelasan saja tidak menahan.
+    """
+    if document.metadata.get("footnote_content_readable", False):
+        return set()
+    return {int(i) for i in document.metadata.get("footnote_paragraphs", [])}
 
 
 def _by_index(candidate: _Candidate) -> int:

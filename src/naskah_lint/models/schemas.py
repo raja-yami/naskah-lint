@@ -109,6 +109,8 @@ class Citation(BaseModel):
     title: str | None = None
     doi: str | None = None
     is_bibliography_entry: bool = False
+    from_footnote: bool = False
+    """True bila sitasi berasal dari isi catatan kaki/akhir (dihitung di paragraf perujuk)."""
     location: SourceLocation | None = None
 
 

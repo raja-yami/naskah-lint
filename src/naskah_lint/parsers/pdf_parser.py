@@ -14,6 +14,11 @@ import pdfplumber
 from naskah_lint.models.schemas import Document, DocumentFormat
 from naskah_lint.parsers.base import BaseParser, Block, assemble_document
 from naskah_lint.parsers.citation_extractor import is_bibliography_title
+from naskah_lint.parsers.headings import (
+    assign_heading_levels,
+    demote_list_runs,
+    match_heading_pattern,
+)
 from naskah_lint.textutils import normalize_ws
 
 _STANDALONE_PAGE_NUM = re.compile(
@@ -22,10 +27,6 @@ _STANDALONE_PAGE_NUM = re.compile(
     r"^\s*\d+\s*/\s*\d+\s*$",
     re.IGNORECASE,
 )
-_BAB_HEADING = re.compile(r"^\s*bab\s+(?:[ivxlc]+|\d+)\b", re.IGNORECASE)
-_NUM_HEADING = re.compile(r"^\s*(\d+(?:\.\d+)*)\.?\s+([A-ZÀ-Þ].+)$")
-_ALPHA_HEADING = re.compile(r"^\s*([A-Z])\.\s+([A-ZÀ-Þ].+)$")
-_ROMAN_HEADING = re.compile(r"^\s*([IVXLC]+)\.\s+([A-ZÀ-Þ].+)$")
 _LIST_OR_BIB_LEAD = re.compile(r"^\s*(?:\[\d{1,4}\]|\d{1,3}[.)]|[•\-*])\s+")
 _HYPHEN_BREAK = re.compile(r"[A-Za-zÀ-Þà-þ]-$")
 _URL_OR_DOI_TAIL = re.compile(r"(?:https?://|doi:\s*|10\.\d{4,9}/)\S+$", re.IGNORECASE)
@@ -39,7 +40,6 @@ _DOT_LEADER = re.compile(
     r"(?:[.\u2026\u00b7]\s?){4,}\s*(?:\d{1,4}|[ivxlc]{1,6})\s*$", re.IGNORECASE
 )
 _TOC_WRAP_LEAD = re.compile(r"^\s*(?:\d|bab\b|gambar\b|tabel\b|lampiran\b|daftar\b|[A-ZÀ-Þ])")
-_ID_NUMBER = re.compile(r"\bN[IP]M\b|\d{6,}")
 
 # Toleransi celah antarkata proporsional terhadap ukuran font (pdfplumber `x_tolerance_ratio`).
 # Diukur pada korpus: 0,20 memisahkan kata pada font jurnal 6-8 pt (celah 1,3-1,6 pt) tanpa
@@ -97,37 +97,6 @@ _UNIT_TOKENS = frozenset({"bar", "mpa", "kpa", "pa", "k", "mw", "kw", "kg", "%",
 _LOWER_PARTICLES = frozenset(
     {"van", "von", "de", "der", "den", "di", "da", "del", "la", "le", "bin", "binti", "al", "el"}
 )
-
-_COMMON_HEADINGS = frozenset(
-    {
-        "abstrak",
-        "abstract",
-        "pendahuluan",
-        "latar belakang",
-        "rumusan masalah",
-        "tujuan penelitian",
-        "tinjauan pustaka",
-        "landasan teori",
-        "kajian pustaka",
-        "metode",
-        "metode penelitian",
-        "metodologi",
-        "metodologi penelitian",
-        "hasil dan pembahasan",
-        "hasil penelitian",
-        "pembahasan",
-        "kesimpulan",
-        "simpulan",
-        "kesimpulan dan saran",
-        "saran",
-        "penutup",
-        "ucapan terima kasih",
-        "acknowledgments",
-        "acknowledgements",
-        "lampiran",
-    }
-)
-
 
 @dataclass(frozen=True)
 class _Word:
@@ -499,35 +468,7 @@ def _detect_heading(text: str, *, in_bibliography: bool = False) -> tuple[bool, 
         return True, 1
     if in_bibliography and _BIB_END_HEADING.match(stripped) and len(stripped.split()) <= 8:
         return True, 1  # "Appendix"/"Lampiran" mengakhiri daftar pustaka
-    if _BAB_HEADING.match(stripped) and len(stripped.split()) <= 10:
-        return True, 1
-    num_match = _NUM_HEADING.match(stripped)
-    if num_match and not _ID_NUMBER.search(stripped):
-        first_num = int(num_match.group(1).split(".")[0])
-        rest = num_match.group(2).strip()
-        has_long_colon_clause = ":" in rest and len(rest.split(":", 1)[1].split()) >= 3
-        if (
-            first_num < 50
-            and len(rest.split()) <= 12
-            and not has_long_colon_clause
-            and not stripped.endswith((".", ",", ";"))
-        ):
-            return True, min(3, num_match.group(1).count(".") + 1)
-    alpha_match = _ALPHA_HEADING.match(stripped)
-    if (
-        not in_bibliography
-        and alpha_match
-        and len(stripped.split()) <= 10
-        and not stripped.endswith((".", ",", ";"))
-        and not _BIB_YEAR_PATTERN.search(stripped)
-    ):
-        return True, 2
-    roman_match = _ROMAN_HEADING.match(stripped)
-    if roman_match and len(stripped.split()) <= 10 and not stripped.endswith((".", ",", ";")):
-        return True, 1
-    if stripped.lower().rstrip(":") in _COMMON_HEADINGS and not stripped.endswith("."):
-        return True, 1
-    return False, 1
+    return match_heading_pattern(stripped, in_bibliography=in_bibliography)
 
 
 def _join_lines(prev_text: str, curr_text: str) -> str:
@@ -666,90 +607,7 @@ def _reconstruct_blocks(lines: list[_Line]) -> tuple[list[Block], int]:
         prev_line = line
 
     flush()
-    return _assign_heading_levels(_demote_list_runs(blocks)), dropped_table_rows
-
-
-def _top_level_number(block: Block) -> int | None:
-    """Nomor heading bernomor satu tingkat ("5. Hasil"); None untuk selainnya."""
-    if block.kind != "heading":
-        return None
-    match = _NUM_HEADING.match(block.text)
-    if match and "." not in match.group(1):
-        return int(match.group(1))
-    return None
-
-
-def _demote_list_runs(blocks: list[Block]) -> list[Block]:
-    """Gabungkan >= 3 butir bernomor berurutan tanpa isi di antaranya menjadi satu paragraf.
-
-    Pola seperti skala hedonik "1. Putih 2. Putih kekuningan ... 5. Coklat" atau daftar nama
-    pada sampul adalah butir daftar, bukan heading bagian.
-    """
-    result: list[Block] = []
-    idx = 0
-    while idx < len(blocks):
-        number = _top_level_number(blocks[idx])
-        if number is not None and len(blocks[idx].text.split()) <= 6:
-            end = idx + 1
-            previous = number
-            while end < len(blocks):
-                following = _top_level_number(blocks[end])
-                if (
-                    following is None
-                    or following != previous + 1
-                    or len(blocks[end].text.split()) > 6
-                ):
-                    break
-                previous = following
-                end += 1
-            if end - idx >= 3:
-                result.append(
-                    Block(
-                        text=" ".join(b.text for b in blocks[idx:end]),
-                        kind="paragraph",
-                        level=1,
-                        page=blocks[idx].page,
-                    )
-                )
-                idx = end
-                continue
-        result.append(blocks[idx])
-        idx += 1
-    return result
-
-
-def _assign_heading_levels(blocks: list[Block]) -> list[Block]:
-    """Heading bernomor yang nomornya mundur menjadi anak heading sebelumnya.
-
-    Contoh: "1. Sebelum pemanggangan" setelah "5. Hasil Pengamatan > A. Tahap 1" bukan bagian
-    level 1 baru, sehingga rantai bagian induk (dipakai pengecualian profil) tidak terputus.
-    Heading level 1 tak bernomor (BAB, Daftar Pustaka, ...) mengulang penghitungan nomor.
-    """
-    last_top: int | None = None
-    last_child: int | None = None
-    child_level = 2
-    previous_level: int | None = None
-    for block in blocks:
-        if block.kind != "heading":
-            continue
-        number = _top_level_number(block)
-        if number is not None:
-            if last_child is not None and number == last_child + 1:
-                block.level = child_level  # lanjutan daftar anak yang sama
-                last_child = number
-            elif last_top is None or number > last_top or previous_level is None:
-                last_top = number
-                last_child = None
-            else:
-                child_level = min(3, previous_level + 1)
-                block.level = child_level
-                last_child = number
-        else:
-            last_child = None
-            if block.level == 1:
-                last_top = None
-        previous_level = block.level
-    return blocks
+    return assign_heading_levels(demote_list_runs(blocks)), dropped_table_rows
 
 
 class PdfParser(BaseParser):
