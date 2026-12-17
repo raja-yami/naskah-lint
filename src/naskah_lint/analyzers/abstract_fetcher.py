@@ -133,14 +133,6 @@ class _Target:
     citation_keys: list[str]
 
 
-class _StopNetwork(Exception):
-    """Hentikan permintaan berikutnya pada run ini (403/401, 429 berulang)."""
-
-    def __init__(self, reason: str) -> None:
-        super().__init__(reason)
-        self.reason = reason
-
-
 class AbstractFetcher:
     """Mengambil abstrak karya pustaka ber-DOI dengan cache, batas laju, dan privasi ketat."""
 
@@ -153,6 +145,7 @@ class AbstractFetcher:
         max_requests: int = DEFAULT_MAX_REQUESTS,
         max_retries: int = DEFAULT_MAX_RETRIES,
         sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.cache = cache
         self._client = client
@@ -160,6 +153,8 @@ class AbstractFetcher:
         self.max_requests = max(0, max_requests)
         self.max_retries = max(0, max_retries)
         self._sleep = sleep
+        self._clock = clock
+        self._gateway: net.HttpGateway | None = None
 
     # ---- publik -----------------------------------------------------------------------
 
@@ -231,6 +226,11 @@ class AbstractFetcher:
             result.abstracts[key] = record
 
     def _fetch_online(self, pending: list[_Target], result: FetchResult) -> None:
+        self._gateway = net.HttpGateway(
+            net.HttpPolicy(max_retries=self.max_retries, max_requests=self.max_requests),
+            sleep=self._sleep,
+            clock=self._clock,
+        )
         client = self._client
         owns = client is None
         if client is None:
@@ -245,7 +245,7 @@ class AbstractFetcher:
                     continue
                 try:
                     record = self._fetch_one(client, target, result)
-                except _StopNetwork as stop:
+                except net.ServiceStopped as stop:
                     stopped = stop.reason
                     break
                 if record is not None:
@@ -277,7 +277,7 @@ class AbstractFetcher:
         data = self._get_json(
             client, path, {"select": OPENALEX_SELECT, **net.openalex_params()}, result, "OpenAlex"
         )
-        if data is _FAILED:
+        if data is net.FAILED:
             return None
         record = WorkAbstract(work_key=target.work_key, doi=target.doi, source="none")
         if isinstance(data, dict):
@@ -334,47 +334,11 @@ class AbstractFetcher:
         result: FetchResult,
         service: str,
     ) -> Any:
-        """GET dengan backoff 429. 404 -> None; galat lain -> _FAILED; 401/403 -> _StopNetwork."""
-        attempt = 0
-        while True:
-            result.network_requests += 1
-            try:
-                response = client.get(url, params=params)
-            except httpx.TimeoutException:
-                result.errors += 1
-                return _FAILED
-            except httpx.RequestError:
-                result.errors += 1
-                return _FAILED
-            status = response.status_code
-            if status == 404:
-                return None
-            if status in {401, 403}:
-                raise _StopNetwork(
-                    f"{service} menolak akses (HTTP {status}; kunci API tidak sah atau kuota habis)"
-                )
-            if status == 429:
-                if attempt >= self.max_retries or result.network_requests >= self.max_requests:
-                    raise _StopNetwork(f"{service} membatasi laju (HTTP 429) setelah backoff")
-                attempt += 1
-                self._sleep(self._retry_after(response, attempt))
-                continue
-            if status >= 400:
-                result.errors += 1
-                return _FAILED
-            try:
-                return response.json()
-            except ValueError:
-                result.errors += 1
-                return _FAILED
-
-    @staticmethod
-    def _retry_after(response: httpx.Response, attempt: int) -> float:
-        header = response.headers.get("Retry-After", "")
+        """GET via gateway. 404 -> None; galat -> FAILED; 401/403/429 berulang -> ServiceStopped."""
+        gateway = self._gateway
+        assert gateway is not None
         try:
-            return min(30.0, max(0.0, float(header)))
-        except ValueError:
-            return float(2 ** (attempt - 1))
-
-
-_FAILED = object()
+            return gateway.get_json(client, url, params, service)
+        finally:
+            result.network_requests = gateway.requests
+            result.errors = gateway.errors

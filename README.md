@@ -309,7 +309,8 @@ naskah-lint check bab1_3_skripsi.docx --profile skripsi --html audit_skripsi.htm
   - Indeks PDF `./refs/*.pdf` (SQLite FTS5, dengan *fallback* bila FTS5 tidak tersedia), `SourceGroundingAnalyzer` (kutipan langsung, angka, rumus) dan `LocalSimilarityAnalyzer` (BM25/TF-IDF/fuzzy *patchwriting pre-check*), serta opsi unduh PDF Open Access legal dengan persetujuan eksplisit.
   - Implementasi `ClaimAuditor` (audit rangkuman/parafrase terhadap potongan PDF `./refs/` memakai Ollama lokal atau API BYOK opsional).
   - Antarmuka web lokal opsional (`[ui]`) untuk peninjauan interaktif.
-  - Tabel `source_docs`/`source_chunks` di `LocalCache` untuk indeks `./refs/` (ditunda dari v0.2b).
+  - Tabel `source_docs`/`source_chunks` (+ FTS5) untuk indeks `./refs/` di berkas SQLite terpisah `refs.sqlite` dengan `schema_meta` sendiri, agar reindex korpus terpisah dari cache Crossref/OpenAlex (ditunda dari v0.2b; **belum diimplementasikan**).
+  - **Status pengerjaan v0.3 (belum dirilis):** langkah 1–2 selesai, yaitu commit `ruff format` (dengan `.git-blame-ignore-revs`) dan helper bersama `net.HttpGateway`/`HttpPolicy` (backoff, throttle, anggaran, circuit breaker; dipakai `AbstractFetcher` tanpa perubahan perilaku). Berikutnya: backoff `BibVerifier`, pencarian judul non-DOI opt-in (`--title-search`, bawaan mati, belum ada), lalu indeks `./refs/`. `source_grounding`, `similarity`, dan `claim_auditor` tetap stub.
   - Kalibrasi `GROUND-002` pada korpus lebih besar (termasuk jalur lintas bahasa yang belum teruji pada data nyata); kontradiksi angka baru dipertimbangkan naik ke `WARNING` setelah presisinya terbukti.
 
 ### Cara Berkontribusi (Termasuk Mahasiswa Non-Programmer)
