@@ -9,7 +9,7 @@ from naskah_lint import __version__
 from naskah_lint.analyzers.abstract_fetcher import DEFAULT_MAX_REQUESTS as DEFAULT_ABSTRACT_REQUESTS
 from naskah_lint.analyzers.abstract_fetcher import AbstractFetcher
 from naskah_lint.analyzers.abstract_grounding import AbstractGroundingAnalyzer
-from naskah_lint.analyzers.bib_verifier import BibVerifier
+from naskah_lint.analyzers.bib_verifier import DEFAULT_MAX_TITLE_SEARCHES, BibVerifier
 from naskah_lint.analyzers.citation_sync import CitationSyncAnalyzer
 from naskah_lint.analyzers.internal_grounding import InternalGroundingAnalyzer
 from naskah_lint.analyzers.internal_similarity import InternalDuplicationAnalyzer
@@ -54,9 +54,13 @@ def run_check(
     online: bool = False,
     cache_db: Path = DEFAULT_CACHE_PATH,
     abstract_grounding: bool = False,
+    title_search: bool = False,
 ) -> tuple[Document, AuditReport]:
     """Parse `path` and run all implemented analyzers for the given profile.
 
+    ``title_search=True`` (``--title-search``) menyalakan pencarian judul Crossref/OpenAlex
+    untuk entri tanpa DOI pada run ini saja (butuh ``online``); profil YAML tidak diubah.
+    Tanpa flag ini entri tanpa DOI tidak pernah dikirim ke jaringan.
     ``abstract_grounding=True`` mengaktifkan ``checks.abstract_grounding`` (GROUND-002) untuk
     run ini saja; berkas YAML profil tidak diubah. Tanpa ``online`` hanya abstrak yang sudah
     ada di cache lokal yang dipakai, dan tidak ada permintaan jaringan.
@@ -110,14 +114,27 @@ def run_check(
             issues.extend(duplication_issues)
             notes.extend(duplication.last_notes)
             metrics["duplicate_pairs"] = len(duplication_issues)
+    if title_search and not online:
+        notes.append(
+            "--title-search tanpa --online diabaikan: tidak ada permintaan jaringan; "
+            "hanya hasil pencarian judul yang sudah ada di cache lokal yang dipakai."
+        )
     if online or config.checks.get("bib_verifier", False):
-        verifier = BibVerifier(cache=LocalCache(cache_db))
+        verifier = BibVerifier(
+            cache=LocalCache(cache_db),
+            title_search=title_search and online,
+            max_title_searches=int(
+                config.thresholds.get("title_search_max_searches", DEFAULT_MAX_TITLE_SEARCHES)
+            ),
+        )
         bib_result = verifier.verify_with_result(document.bibliography_entries, online=online)
         issues.extend(bib_result.issues)
         notes.extend(bib_result.notes)
         metrics["bib_checked"] = bib_result.checked_count
         metrics["bib_cache_hits"] = bib_result.cache_hits
         metrics["bib_network_queries"] = bib_result.network_queries
+        metrics["bib_title_searches"] = bib_result.title_searches
+        metrics["bib_title_search_skipped"] = bib_result.title_search_skipped
     if config.checks.get("abstract_grounding", False):
         # Setelah BibVerifier: kandidat berkeyakinan tinggi untuk entri tanpa DOI sudah di-cache.
         # Offline: hanya abstrak yang sudah ada di cache lokal yang dipakai.
@@ -164,13 +181,18 @@ def run_verify_refs(
     online: bool = False,
     cache_db: Path = DEFAULT_CACHE_PATH,
     refs_dir: Path | None = None,
+    title_search: bool = False,
 ) -> tuple[Document, AuditReport]:
     """Verify bibliography entries in `manuscript` against local cache and Crossref/OpenAlex."""
     document = select_parser(manuscript).parse(manuscript, "auto")
-    verifier = BibVerifier(cache=LocalCache(cache_db))
+    verifier = BibVerifier(cache=LocalCache(cache_db), title_search=title_search and online)
     bib_result = verifier.verify_with_result(document.bibliography_entries, online=online)
-
     notes = list(bib_result.notes)
+    if title_search and not online:
+        notes.append(
+            "--title-search tanpa --online diabaikan: tidak ada permintaan jaringan; "
+            "hanya hasil pencarian judul yang sudah ada di cache lokal yang dipakai."
+        )
     if refs_dir is not None and (refs_dir != Path("refs") or refs_dir.exists()):
         notes.append(
             f"Catatan: pencocokan isi PDF di '{refs_dir}' belum aktif (roadmap v0.3); "
@@ -190,6 +212,8 @@ def run_verify_refs(
             "bib_cache_hits": bib_result.cache_hits,
             "bib_network_queries": bib_result.network_queries,
             "bib_network_errors": bib_result.network_errors,
+            "bib_title_searches": bib_result.title_searches,
+            "bib_title_search_skipped": bib_result.title_search_skipped,
         },
     )
     report.recompute_summary(document)

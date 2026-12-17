@@ -8,6 +8,14 @@ Transparansi adalah bagian utama dari proyek ini. Berikut hal-hal yang secara me
 4. **Bukan Penilai Kebakuan Ilmiah Mutlak:** Alat ini tidak dapat menggantikan bimbingan dosen pembimbing dalam menilai kebaruan riset, validitas rancangan eksperimen, atau ketepatan interpretasi statistik.
 5. **Status Implementasi (`v0.2b`, paket `0.2.1`):** Parser `.md`, `.docx`, dan `.pdf` berbasis teks, `SlopLinter`, `CitationSyncAnalyzer`, `BibVerifier`, audit draf mandiri, dan `GROUND-002` (opt-in, semua `INFO`) sudah aktif. Parser `.tex`, OCR PDF scan, pemeriksaan terhadap PDF di `./refs/`, dan `ClaimAuditor` belum tersedia (v0.3).
 
+## Keterbatasan Verifikasi Pustaka Online (`BibVerifier`, v0.3)
+
+- **Entri tanpa DOI tidak diverifikasi secara bawaan.** Sejak v0.3 `--online` hanya mengirim DOI. Berbeda dengan v0.2, judul entri tanpa DOI **tidak** lagi dicari otomatis; run akan memuat satu catatan ringkas ("N entri tanpa DOI dilewati; jalankan dengan --title-search"). Entri itu hanya diperiksa bila hasilnya sudah ada di cache lokal (ruang kunci `ref2:`; hasil pencarian judul v0.2 tidak dipakai lagi karena ambangnya longgar dan bisa memuat kecocokan palsu).
+- **`--title-search` sengaja konservatif.** Maksimal 25 pencarian per run, judul minimal 3 kata, kemiripan judul >= 90, wajib ada bukti tahun atau penulis yang cocok, dan penulis tidak boleh bertentangan. Akibatnya buku, laporan, skripsi/tesis, dan sumber non-DOI lain yang tidak terindeks (atau judulnya terurai tidak sempurna oleh parser) akan berstatus "tidak ada kecocokan kuat" (`BIB-001` `WARNING`), yang **bukan bukti sitasi fiktif**. Temuan dari jalur ini tidak pernah `ERROR`.
+- **Hasil negatif di-cache singkat.** `not_found` pencarian judul disimpan 1 hari (hasil DOI 7 hari), dan hanya bila Crossref dan OpenAlex sama-sama menjawab tanpa galat. Bila salah satu layanan gagal, dibatasi laju, atau dihentikan circuit breaker, entri dilaporkan `BIB-000` `INFO` ("tidak terverifikasi") dan tidak di-cache.
+- **DOI "tidak ditemukan" belum tentu salah.** Crossref dan OpenAlex tidak mencakup semua agensi DOI (mis. DataCite). Pesan `BIB-001` untuk DOI menyarankan pemeriksaan manual lewat `https://doi.org/<doi>`.
+- **Batas laju.** Satu run dibatasi 300 permintaan, dengan jeda minimal 0,25 detik per layanan dan retry untuk HTTP 429/502/503/504. Naskah dengan daftar pustaka sangat panjang bisa memerlukan lebih dari satu run (hasil yang sudah di-cache dipakai ulang).
+
 ## Keterbatasan Audit Draf Mandiri (`GROUND-001`, `SIM-001`)
 
 Kedua pemeriksaan bersifat heuristik. Temuannya adalah petunjuk untuk ditinjau, bukan bukti kesalahan.

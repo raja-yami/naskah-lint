@@ -56,7 +56,9 @@ def build_metadata_cache_key(
     norm_year = str(year) if year is not None else ""
     fingerprint = f"{norm_title}::{norm_authors}::{norm_year}"
     digest = hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()
-    return f"ref:{digest}"
+    # "ref2:" (v0.3): hasil pencarian judul v0.2 ("ref:") memakai ambang longgar dan bisa memuat
+    # false match; ruang kunci baru membuatnya tidak pernah terbaca lagi (kedaluwarsa sendiri).
+    return f"ref2:{digest}"
 
 
 def build_work_key(*, doi: str | None = None, openalex_id: str | None = None) -> str | None:

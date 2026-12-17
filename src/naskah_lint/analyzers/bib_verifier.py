@@ -34,6 +34,17 @@ _TITLE_MIN_CANDIDATE_SCORE = 55.0
 _TITLE_MATCH_THRESHOLD = 75.0
 _AUTHOR_MATCH_THRESHOLD = 75.0
 
+# Pencarian judul untuk entri tanpa DOI (opt-in, --title-search). Aturannya sengaja ketat:
+# kandidat harus sangat mirip DAN punya bukti pendukung (tahun atau penulis), serta tidak boleh
+# bertentangan di penulis. Temuan dari jalur ini tidak pernah di atas WARNING.
+DEFAULT_MAX_TITLE_SEARCHES = 25
+TITLE_SEARCH_MIN_SCORE = 90.0
+TITLE_SEARCH_MIN_TOKENS = 3
+TITLE_SEARCH_AUTHOR_THRESHOLD = 85.0
+TITLE_NOT_FOUND_TTL_SECONDS = 24 * 60 * 60  # lebih pendek dari TTL hasil DOI (7 hari)
+TITLE_SEARCH_MAX_SEVERITY = Severity.WARNING
+_SEVERITY_RANK = {Severity.INFO: 0, Severity.WARNING: 1, Severity.ERROR: 2, Severity.CRITICAL: 3}
+
 
 def _build_ssl_context() -> ssl.SSLContext:
     """Create an SSL context using the OS CA store via truststore when available."""
@@ -52,6 +63,10 @@ class VerificationResult:
     network_errors: int = 0
     unverified: int = 0  # dihentikan breaker/anggaran (bagian dari network_errors)
     budget_skipped: int = 0
+    title_searches: int = 0  # entri non-DOI yang benar-benar dicari (maks. max_title_searches)
+    title_search_skipped: int = 0  # non-DOI online tanpa --title-search dan tanpa cache
+    title_search_deferred: int = 0  # non-DOI ditunda karena anggaran pencarian judul habis
+    title_search_no_title: int = 0  # non-DOI tanpa judul terurai (tidak bisa dicari)
 
 
 def _clean_text(text: str) -> str:
@@ -159,6 +174,105 @@ def _normalize_openalex_work(work: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _title_is_searchable(title: str) -> bool:
+    """Judul cukup panjang untuk dicari: judul pendek ("Introduction") terlalu mudah salah cocok."""
+    return len(_clean_text(title).split()) >= TITLE_SEARCH_MIN_TOKENS
+
+
+def _surnames(names: list[str]) -> list[str]:
+    return [s for s in (_extract_surname(n) for n in names) if s]
+
+
+def select_title_candidate(
+    entry: Citation, candidates: list[dict[str, Any]]
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Pilih kandidat pencarian judul untuk entri TANPA DOI, atau tolak semuanya.
+
+    Syarat (semua harus terpenuhi): judul entri terbaca dan cukup panjang; kemiripan judul
+    ``token_sort_ratio >= 90``; ada bukti pendukung (tahun sama ATAU nama belakang penulis
+    cocok); dan penulis tidak bertentangan (kedua sisi punya penulis tetapi tidak ada yang
+    cocok). Tahun yang berbeda hanya diterima bila penulis cocok (nanti jadi ``BIB-002``).
+    Mengembalikan ``(diterima, ditolak_terbaik)``; salah satunya ``None``.
+    """
+    if not entry.title or not _title_is_searchable(entry.title):
+        return None, None
+    target = _clean_text(entry.title)
+    entry_surnames = _surnames(entry.authors)
+
+    accepted: dict[str, Any] | None = None
+    accepted_score = 0.0
+    best_rejected: dict[str, Any] | None = None
+    best_rejected_score = 0.0
+    for candidate in candidates:
+        cand_title = _clean_text(str(candidate.get("title") or ""))
+        if not cand_title:
+            continue
+        score = float(fuzz.token_sort_ratio(target, cand_title))
+        reason = _reject_reason(entry, entry_surnames, candidate, score)
+        if reason is None:
+            if score > accepted_score:
+                accepted_score = score
+                accepted = {
+                    **candidate,
+                    "match_via": "title_search",
+                    "title_score": round(score, 1),
+                    "match_evidence": _support_evidence(entry, entry_surnames, candidate),
+                }
+        elif score >= _TITLE_MIN_CANDIDATE_SCORE and score > best_rejected_score:
+            best_rejected_score = score
+            best_rejected = {
+                "title": str(candidate.get("title") or ""),
+                "similarity": round(score, 1),
+                "reason": reason,
+            }
+    return accepted, (None if accepted is not None else best_rejected)
+
+
+def _author_match(entry_surnames: list[str], candidate: dict[str, Any]) -> bool | None:
+    """True/False bila kedua sisi punya penulis; None bila salah satu sisi kosong."""
+    cand_surnames = _surnames([str(a) for a in candidate.get("authors") or []])
+    if not entry_surnames or not cand_surnames:
+        return None
+    return any(
+        fuzz.ratio(a, b) >= TITLE_SEARCH_AUTHOR_THRESHOLD
+        for a in entry_surnames
+        for b in cand_surnames
+    )
+
+
+def _year_match(entry: Citation, candidate: dict[str, Any]) -> bool | None:
+    year = candidate.get("year")
+    if entry.year is None or not isinstance(year, int):
+        return None
+    return entry.year == year
+
+
+def _reject_reason(
+    entry: Citation, entry_surnames: list[str], candidate: dict[str, Any], score: float
+) -> str | None:
+    if score < TITLE_SEARCH_MIN_SCORE:
+        return "judul kurang mirip"
+    author = _author_match(entry_surnames, candidate)
+    if author is False:
+        return "penulis berbeda"
+    if author is True:
+        return None
+    if _year_match(entry, candidate) is True:
+        return None
+    return "tanpa bukti tahun/penulis yang cocok"
+
+
+def _support_evidence(
+    entry: Citation, entry_surnames: list[str], candidate: dict[str, Any]
+) -> list[str]:
+    evidence: list[str] = []
+    if _year_match(entry, candidate) is True:
+        evidence.append("tahun")
+    if _author_match(entry_surnames, candidate) is True:
+        evidence.append("penulis")
+    return evidence
+
+
 @dataclass
 class _Probe:
     """Jawaban satu layanan: ``payload`` (found/not_found) atau ``error`` (belum terverifikasi)."""
@@ -212,6 +326,8 @@ class BibVerifier:
         max_requests: int | None = DEFAULT_MAX_REQUESTS,
         min_interval: float = DEFAULT_MIN_INTERVAL,
         max_retries: int = DEFAULT_MAX_RETRIES,
+        title_search: bool = False,
+        max_title_searches: int = DEFAULT_MAX_TITLE_SEARCHES,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -220,6 +336,8 @@ class BibVerifier:
         self.timeout = timeout
         self.user_agent = user_agent or net.user_agent()
         self.last_notes: list[str] = []
+        self.title_search = title_search
+        self.max_title_searches = max(0, max_title_searches)
         self._policy = default_policy(
             max_requests=max_requests, min_interval=min_interval, max_retries=max_retries
         )
@@ -279,6 +397,7 @@ class BibVerifier:
                 f"BibVerifier: anggaran {self._policy.max_requests} permintaan per run habis; "
                 f"{result.budget_skipped} entri ditunda ke run berikutnya (hasil cache dipakai)."
             )
+        self._append_title_search_notes(result)
         if not online and result.checked_count < len(entries):
             skipped = len(entries) - result.checked_count
             result.notes.append(
@@ -289,6 +408,26 @@ class BibVerifier:
 
         self.last_notes = list(result.notes)
         return result
+
+    def _append_title_search_notes(self, result: VerificationResult) -> None:
+        """Catatan level run untuk entri tanpa DOI (tanpa satu temuan INFO per entri)."""
+        if result.title_search_skipped:
+            result.notes.append(
+                f"BibVerifier: {result.title_search_skipped} entri tanpa DOI dilewati (pencarian "
+                "judul nonaktif); jalankan dengan --title-search untuk mencari judulnya di "
+                "Crossref/OpenAlex (kecocokan ketat, temuan paling tinggi WARNING)."
+            )
+        if result.title_search_no_title:
+            result.notes.append(
+                f"BibVerifier: {result.title_search_no_title} entri tanpa DOI dilewati dari "
+                "pencarian judul karena judulnya tidak terbaca atau terlalu pendek."
+            )
+        if result.title_search_deferred:
+            result.notes.append(
+                f"BibVerifier: batas {self.max_title_searches} pencarian judul per run "
+                f"tercapai; {result.title_search_deferred} entri tanpa DOI ditunda ke run "
+                "berikutnya (atur 'title_search_max_searches' di profil)."
+            )
 
     def _verify_single(
         self,
@@ -317,6 +456,17 @@ class BibVerifier:
         if not entry.doi and not entry.title and len(entry.raw_text.strip()) < 15:
             return
 
+        if not entry.doi:
+            if not self.title_search:
+                result.title_search_skipped += 1  # tanpa jaringan; satu catatan di level run
+                return
+            if not entry.title or not _title_is_searchable(entry.title):
+                result.title_search_no_title += 1
+                return
+            if result.title_searches >= self.max_title_searches:
+                result.title_search_deferred += 1
+                return
+
         if self._gateway.budget_exhausted:
             result.budget_skipped += 1
             result.network_errors += 1
@@ -330,6 +480,8 @@ class BibVerifier:
             )
             return
 
+        if not entry.doi:
+            result.title_searches += 1
         before = self._gateway.requests
         probe = self._lookup_online(entry, client)
         if self._gateway.requests > before:
@@ -342,7 +494,14 @@ class BibVerifier:
             return
 
         if probe.payload is not None:
-            self.cache.set_metadata(key, probe.payload)
+            # not_found non-DOI hanya sampai di sini bila KEDUA layanan menjawab tanpa galat;
+            # TTL-nya pendek agar hasil negatif tidak mengunci entri terlalu lama.
+            short = not entry.doi and probe.payload.get("status") == "not_found"
+            self.cache.set_metadata(
+                key,
+                probe.payload,
+                ttl_seconds=TITLE_NOT_FOUND_TTL_SECONDS if short else None,
+            )
             result.checked_count += 1
             result.issues.extend(self._compare_entry_with_metadata(entry, probe.payload))
 
@@ -387,13 +546,19 @@ class BibVerifier:
                 error="; ".join(str(p.error) for p in failed),
                 stopped=any(p.stopped for p in failed),
             )
-        return _Probe(
-            payload={
-                "status": "not_found",
-                "source": "crossref+openalex",
-                "queried_doi": normalize_doi(entry.doi) if entry.doi else None,
-            }
-        )
+        payload: dict[str, Any] = {
+            "status": "not_found",
+            "source": "crossref+openalex",
+            "queried_doi": normalize_doi(entry.doi) if entry.doi else None,
+        }
+        rejected = [
+            p.payload["best_rejected"]
+            for p in (crossref, openalex)
+            if p.payload is not None and p.payload.get("best_rejected")
+        ]
+        if rejected:
+            payload["best_rejected"] = max(rejected, key=lambda r: r["similarity"])
+        return _Probe(payload=payload)
 
     def _error_probe(self, service: str) -> _Probe:
         return _Probe(error=f"{service}: {self._gateway.last_error or 'galat tak dikenal'}")
@@ -437,8 +602,7 @@ class BibVerifier:
             if not isinstance(items, list) or not items:
                 return not_found
             candidates = [_normalize_crossref_work(w) for w in items if isinstance(w, dict)]
-            best = self._select_best_candidate(entry, candidates)
-            return _Probe(payload=best) if best is not None else not_found
+            return self._probe_from_candidates(entry, candidates)
         except net.ServiceStopped as stop:
             return _Probe(error=stop.reason, stopped=True)
 
@@ -479,8 +643,7 @@ class BibVerifier:
             if not isinstance(items, list) or not items:
                 return not_found
             candidates = [_normalize_openalex_work(w) for w in items if isinstance(w, dict)]
-            best = self._select_best_candidate(entry, candidates)
-            return _Probe(payload=best) if best is not None else not_found
+            return self._probe_from_candidates(entry, candidates)
         except net.ServiceStopped as stop:
             return _Probe(error=stop.reason, stopped=True)
 
@@ -496,35 +659,42 @@ class BibVerifier:
             parts.append(str(entry.year))
         return " ".join(p for p in parts if p).strip()
 
-    def _select_best_candidate(
-        self,
-        entry: Citation,
-        candidates: list[dict[str, Any]],
-    ) -> dict[str, Any] | None:
-        target = _clean_text(entry.title or entry.raw_text)
-        if not target:
-            return None
-
-        best_candidate: dict[str, Any] | None = None
-        best_score = 0.0
-        for candidate in candidates:
-            cand_title = _clean_text(str(candidate.get("title") or ""))
-            if not cand_title:
-                continue
-            score = (
-                fuzz.token_sort_ratio(target, cand_title)
-                if entry.title
-                else fuzz.token_set_ratio(target, cand_title)
-            )
-            if score > best_score:
-                best_score = float(score)
-                best_candidate = candidate
-
-        if best_candidate is not None and best_score >= _TITLE_MIN_CANDIDATE_SCORE:
-            return best_candidate
-        return None
+    def _probe_from_candidates(self, entry: Citation, candidates: list[dict[str, Any]]) -> _Probe:
+        """Terima kandidat hanya bila lolos aturan ketat; selain itu ``not_found`` (jawaban sah)."""
+        accepted, rejected = select_title_candidate(entry, candidates)
+        if accepted is not None:
+            return _Probe(payload=accepted)
+        payload: dict[str, Any] = {"status": "not_found", "source": "title-search"}
+        if rejected is not None:
+            payload["best_rejected"] = rejected
+        return _Probe(payload=payload)
 
     def _compare_entry_with_metadata(
+        self,
+        entry: Citation,
+        metadata: dict[str, Any],
+    ) -> list[Issue]:
+        issues = self._compare_raw(entry, metadata)
+        if entry.doi:
+            return issues
+        # Jalur pencarian judul (tanpa DOI): tidak pernah di atas WARNING.
+        capped: list[Issue] = []
+        for issue in issues:
+            update: dict[str, Any] = {}
+            if _SEVERITY_RANK[issue.severity] > _SEVERITY_RANK[TITLE_SEARCH_MAX_SEVERITY]:
+                update["severity"] = TITLE_SEARCH_MAX_SEVERITY
+            evidence = dict(issue.evidence or {})
+            evidence["via"] = "title_search"
+            if metadata.get("match_via") == "title_search":
+                evidence["title_score"] = metadata.get("title_score")
+                evidence["match_evidence"] = metadata.get("match_evidence")
+            if metadata.get("best_rejected"):
+                evidence["best_rejected"] = metadata["best_rejected"]
+            update["evidence"] = evidence
+            capped.append(issue.model_copy(update=update))
+        return capped
+
+    def _compare_raw(
         self,
         entry: Citation,
         metadata: dict[str, Any],
@@ -561,9 +731,10 @@ class BibVerifier:
                         category=IssueCategory.BIB_VERIFICATION,
                         severity=Severity.WARNING,
                         message=(
-                            "Referensi tidak ditemukan di Crossref maupun OpenAlex. "
-                            "Pastikan judul, penulis, dan tahun bukan sitasi fiktif "
-                            "(abaikan jika ini dokumen lokal/internal non-DOI)."
+                            "Tidak ada kecocokan kuat untuk referensi ini di Crossref maupun "
+                            "OpenAlex. Pastikan judul, penulis, dan tahun bukan sitasi fiktif "
+                            "(abaikan jika ini buku, laporan, atau dokumen non-DOI yang memang "
+                            "tidak terindeks)."
                         ),
                         location=entry.location,
                         excerpt=entry.raw_text[:160],

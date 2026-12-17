@@ -178,7 +178,7 @@ def test_bib_verifier_not_found_in_both_apis(tmp_path: Path) -> None:
         raise AssertionError(f"Unexpected URL: {url}")
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
-    verifier = BibVerifier(cache=cache, client=client)
+    verifier = BibVerifier(cache=cache, client=client, title_search=True)
     issues = verifier.verify_entries([doi_entry, title_entry], online=True)
 
     assert len(issues) == 2

@@ -220,7 +220,7 @@ def test_title_search_path_also_goes_through_gateway_backoff(tmp_path: Path) -> 
         items = [CROSSREF_OK["message"]]
         return httpx.Response(200, json={"status": "ok", "message": {"items": items}})
 
-    verifier, sleeps = _verifier(tmp_path, handler)
+    verifier, sleeps = _verifier(tmp_path, handler, title_search=True)
     result = verifier.verify_with_result([_entry(doi=None)], online=True)
     assert len(sleeps) == 1
     assert result.checked_count == 1 and result.network_errors == 0

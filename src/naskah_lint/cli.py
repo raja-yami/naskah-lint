@@ -105,12 +105,24 @@ def check(
     online: bool = typer.Option(
         False,
         "--online",
-        help="Verifikasi DOI/judul ke Crossref & OpenAlex (dengan cache SQLite lokal).",
+        help=(
+            "Verifikasi DOI ke Crossref & OpenAlex (cache SQLite lokal). Entri tanpa DOI "
+            "hanya dicari judulnya bila ditambah --title-search."
+        ),
     ),
     cache_db: Path = typer.Option(
         DEFAULT_CACHE_PATH,
         "--cache-db",
         help="Path file cache SQLite lokal.",
+    ),
+    title_search: bool = typer.Option(
+        False,
+        "--title-search",
+        help=(
+            "Cari judul entri TANPA DOI ke Crossref/OpenAlex (butuh --online; bawaan mati, "
+            "maks. 25 pencarian per run, kecocokan ketat, temuan paling tinggi WARNING). "
+            "Tanpa flag ini entri tanpa DOI tidak dikirim ke jaringan."
+        ),
     ),
     abstract_grounding: bool = typer.Option(
         False,
@@ -154,6 +166,7 @@ def check(
             online=online,
             cache_db=cache_db,
             abstract_grounding=abstract_grounding,
+            title_search=title_search,
         )
     except FileNotFoundError as exc:
         available = ", ".join(list_profiles(resolve_rules_dir(rules_dir))) or "-"
@@ -196,7 +209,12 @@ def verify_refs(
         "-m",
         help="Naskah yang daftar pustakanya akan diverifikasi.",
     ),
-    online: bool = typer.Option(False, "--online", help="Cek DOI/judul ke Crossref & OpenAlex."),
+    online: bool = typer.Option(False, "--online", help="Cek DOI ke Crossref & OpenAlex."),
+    title_search: bool = typer.Option(
+        False,
+        "--title-search",
+        help="Cari judul entri tanpa DOI (butuh --online; bawaan mati, maks. 25 per run).",
+    ),
     cache_db: Path = typer.Option(
         DEFAULT_CACHE_PATH,
         "--cache-db",
@@ -223,6 +241,7 @@ def verify_refs(
             online=online,
             cache_db=cache_db,
             refs_dir=refs_dir,
+            title_search=title_search,
         )
     except UnsupportedFormatError as exc:
         err_console.print(f"[red]Error:[/red] {exc}")
