@@ -1,0 +1,138 @@
+"""Abstract parser contract and the shared Document builder used by all parsers."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+from naskah_lint.models.schemas import Document, DocumentFormat, Paragraph, Section
+from naskah_lint.parsers.citation_extractor import CitationExtractor, find_bibliography_indices
+
+PREAMBLE_TITLE = "(Pembuka)"
+
+BlockKind = Literal["heading", "paragraph", "quote", "equation"]
+
+
+@dataclass
+class Block:
+    """Format-neutral unit emitted by a concrete parser before Document assembly."""
+
+    text: str
+    kind: BlockKind = "paragraph"
+    level: int = 1
+    line: int | None = None
+    page: int | None = None
+
+
+class BaseParser(ABC):
+    """Base parser contract converting raw manuscript files into Document."""
+
+    supported_format: DocumentFormat = DocumentFormat.UNKNOWN
+
+    @abstractmethod
+    def can_parse(self, path: Path) -> bool:
+        """Return True if this parser handles the given file extension or format."""
+
+    @abstractmethod
+    def parse(self, path: Path, language: str = "id") -> Document:
+        """Parse the manuscript at path into a normalized Document model."""
+
+
+def assemble_document(
+    path: Path,
+    fmt: DocumentFormat,
+    language: str,
+    blocks: list[Block],
+    *,
+    raw_text: str | None = None,
+    title: str | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> Document:
+    """Turn parser blocks into a Document (sections, bibliography split, citations).
+
+    If `raw_text` is None (e.g. .docx), raw_text becomes one paragraph per line and
+    line numbers are marked as not corresponding to a source file.
+    """
+    paragraphs: list[Paragraph] = []
+    sections: list[Section] = []
+    equations: list[dict[str, Any]] = []
+    heading_levels: dict[int, int] = {}
+    paragraph_lines: dict[int, int] = {}
+    current: Section | None = None
+    section_title: str | None = None
+
+    for block in blocks:
+        text = block.text.strip()
+        if not text:
+            continue
+        if block.kind == "equation":
+            equations.append(
+                {"text": text, "line": block.line, "after_paragraph": len(paragraphs) - 1}
+            )
+            continue
+
+        index = len(paragraphs)
+        if block.kind == "heading":
+            level = max(1, block.level)
+            current = Section(title=text, level=level)
+            sections.append(current)
+            section_title = text
+            heading_levels[index] = level
+            paragraph = Paragraph(
+                index=index, text=text, section=text, page_number=block.page, is_heading=True
+            )
+        else:
+            if current is None:
+                current = Section(title=PREAMBLE_TITLE, level=1)
+                sections.append(current)
+                section_title = PREAMBLE_TITLE
+            paragraph = Paragraph(
+                index=index,
+                text=text,
+                section=section_title,
+                page_number=block.page,
+                is_quote=block.kind == "quote",
+            )
+            current.paragraphs.append(paragraph)
+        paragraphs.append(paragraph)
+        if block.line is not None:
+            paragraph_lines[index] = block.line
+
+    source_lines = raw_text is not None
+    if raw_text is None:
+        raw_text = "\n".join(p.text for p in paragraphs)
+        paragraph_lines = {p.index: p.index + 1 for p in paragraphs}
+
+    marker, bib_indices = find_bibliography_indices(paragraphs, heading_levels)
+    meta: dict[str, Any] = dict(metadata or {})
+    meta.update(
+        {
+            "paragraph_lines": paragraph_lines,
+            "line_numbers_are_source": source_lines,
+            "bibliography_heading_index": marker,
+            "bibliography_paragraph_indices": sorted(bib_indices),
+            "equations": equations,
+        }
+    )
+
+    if title is None:
+        title = next(
+            (p.text for p in paragraphs if p.is_heading and heading_levels[p.index] == 1), None
+        )
+
+    document = Document(
+        path=path,
+        format=fmt,
+        language=language,
+        title=title,
+        raw_text=raw_text,
+        sections=sections,
+        paragraphs=paragraphs,
+        metadata=meta,
+    )
+    extractor = CitationExtractor()
+    document.in_text_citations = extractor.extract_in_text(document)
+    document.bibliography_entries = extractor.extract_bibliography(document)
+    return document

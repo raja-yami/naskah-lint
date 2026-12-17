@@ -1,0 +1,60 @@
+# Python bytecode & packaging
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+*.egg
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Testing, linting, & type checking caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Local SQLite cache & naskah-lint runtime artifacts
+*.db
+*.sqlite
+*.sqlite3
+.naskah-lint/
+.naskah-lint-cache/
+.cache/
+naskah-report*.html
+naskah-report*.json
+
+# Privasi naskah & referensi pribadi mahasiswa
+# Jangan pernah tanpa sengaja meng-commit draf tugas, makalah, skripsi, atau PDF jurnal pribadi ke GitHub!
+# Folder privat dijangkarkan ke root repo ("/") supaya tests/fixtures/refs/ tidak ikut terblokir.
+/drafts/
+/draf/
+/naskah/
+/skripsi/
+/tugas/
+/refs/
+*.docx
+*.pdf
+
+# Pengecualian HANYA untuk fixture dummy pengujian.
+# Jangan taruh naskah atau PDF asli di tests/fixtures/ (hanya file sintetis buatan sendiri).
+!/tests/fixtures/
+!/tests/fixtures/**
+
+# Environment variables & secrets (misalnya API key BYOK opsional)
+.env
+.env.*
+!.env.example
+
+# IDE & OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

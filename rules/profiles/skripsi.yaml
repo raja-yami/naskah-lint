@@ -1,0 +1,30 @@
+name: skripsi
+description: >
+  Profil ketat untuk skripsi, tesis, dan tugas akhir. Menekankan konsistensi
+  sitasi in-text dan daftar pustaka, keabsahan DOI/metadata jurnal, pencocokan
+  kutipan/angka/rumus terhadap PDF referensi lokal di ./refs/, serta
+  pencegahan patchwriting dan frasa klise AI.
+
+languages:
+  - id
+  - en
+
+enabled_rule_files:
+  - id/ai_slop_phrases.yaml
+  - id/rigid_transitions.yaml
+  - id/formatting_signals.yaml
+  - en/ai_slop_phrases.yaml
+
+thresholds:
+  min_sentence_burstiness_std: 5.0
+  max_rigid_transition_ratio: 0.20
+  local_similarity_warning: 0.72
+  local_similarity_error: 0.85
+
+checks:
+  slop_linter: true
+  citation_sync: true
+  bib_verifier: true
+  source_grounding: true
+  similarity: true
+  claim_auditor: false

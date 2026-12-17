@@ -1,0 +1,29 @@
+version: "1.0"
+language: id
+category: rigid_transitions
+description: >
+  Pendeteksian kepadatan transisi kaku di awal kalimat/paragraf.
+  Satu atau dua kata hubung adalah wajar; peringatan muncul bila pola berulang
+  beruntun atau melebihi ambang kepadatan per bagian.
+
+rules:
+  - id: ID-TRANS-001
+    severity: info
+    match_type: sentence_start_cluster
+    case_sensitive: false
+    min_consecutive_or_density: 3
+    patterns:
+      - "selain itu,"
+      - "lebih lanjut,"
+      - "di sisi lain,"
+      - "oleh karena itu,"
+      - "dengan demikian,"
+      - "selanjutnya,"
+      - "berdasarkan hal tersebut,"
+      - "hal ini menunjukkan bahwa"
+    description: >
+      Awal kalimat berulang dengan kata hubung formal yang seragam membuat ritme
+      tulisan terasa kaku seperti daftar poin yang dipaksakan menjadi paragraf.
+    suggestion: >
+      Variasikan struktur kalimat dengan menempatkan subjek penelitian, metode,
+      atau hubungan sebab-akibat langsung di awal kalimat.

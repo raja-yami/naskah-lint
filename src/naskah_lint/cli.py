@@ -1,0 +1,232 @@
+"""Typer CLI entry point for naskah-lint."""
+
+from __future__ import annotations
+
+import contextlib
+import sys
+from pathlib import Path
+
+import typer
+from rich.console import Console
+
+from naskah_lint import __version__
+from naskah_lint.config import list_profiles, resolve_rules_dir
+from naskah_lint.pipeline import UnsupportedFormatError, run_check
+from naskah_lint.reporters.html_report import HtmlReporter
+from naskah_lint.reporters.json_report import JsonReporter
+from naskah_lint.reporters.terminal import TerminalReporter
+
+app = typer.Typer(
+    name="naskah-lint",
+    help=(
+        "Local-first academic writing quality linter & reference verification tool "
+        "untuk naskah Bahasa Indonesia dan Inggris."
+    ),
+    no_args_is_help=True,
+    add_completion=False,
+)
+console = Console()
+err_console = Console(stderr=True)
+
+NOT_IMPLEMENTED_EXIT = 2
+
+
+def _safe_stdio() -> None:
+    """Avoid UnicodeEncodeError on legacy Windows code pages by replacing bad characters."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            with contextlib.suppress(OSError, ValueError):
+                reconfigure(errors="replace")
+
+
+def _version_callback(value: bool) -> None:
+    """Print version and exit when --version is passed."""
+    if value:
+        console.print(f"naskah-lint v{__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def main(
+    version: bool = typer.Option(
+        False,
+        "--version",
+        "-V",
+        callback=_version_callback,
+        is_eager=True,
+        help="Tampilkan versi naskah-lint lalu keluar.",
+    ),
+) -> None:
+    """naskah-lint: Audit kualitas tulisan akademik dan verifikasi referensi lokal."""
+    _safe_stdio()
+
+
+@app.command()
+def check(
+    manuscript: Path = typer.Argument(
+        ...,
+        help="Path ke file naskah. Saat ini didukung: .md dan .docx.",
+    ),
+    profile: str = typer.Option(
+        "skripsi",
+        "--profile",
+        "-p",
+        help="Profil aturan: laporan_praktikum, makalah, atau skripsi.",
+    ),
+    lang: str = typer.Option(
+        "auto",
+        "--lang",
+        "-l",
+        help="Batasi aturan ke satu bahasa (id atau en). 'auto' memakai semua aturan profil.",
+    ),
+    html: Path | None = typer.Option(
+        None,
+        "--html",
+        help="Simpan laporan HTML mandiri (satu file, tanpa CDN) ke path ini.",
+    ),
+    json_path: Path | None = typer.Option(
+        None,
+        "--json",
+        help="Simpan laporan JSON ke path ini.",
+    ),
+    rules_dir: Path | None = typer.Option(
+        None,
+        "--rules-dir",
+        help="Folder aturan YAML. Bawaan: ./rules, lalu folder rules di repositori.",
+    ),
+    refs_dir: Path = typer.Option(
+        Path("refs"),
+        "--refs-dir",
+        "-r",
+        help="[Belum aktif] Folder PDF referensi lokal. Dipakai mulai v0.2.",
+    ),
+    online: bool = typer.Option(
+        False,
+        "--online",
+        help="[Belum aktif] Verifikasi DOI/judul ke Crossref & OpenAlex (Tahap B).",
+    ),
+    semantic: bool = typer.Option(
+        False,
+        "--semantic",
+        help="[Belum aktif] Audit klaim semantik via LLM lokal (v0.3).",
+    ),
+) -> None:
+    """Audit naskah: anti-AI slop dan sinkronisasi sitasi (offline)."""
+    if not manuscript.is_file():
+        err_console.print(f"[red]Error:[/red] File naskah tidak ditemukan: {manuscript}")
+        raise typer.Exit(code=1)
+    if lang not in {"auto", "id", "en"}:
+        err_console.print("[red]Error:[/red] --lang harus 'auto', 'id', atau 'en'.")
+        raise typer.Exit(code=1)
+
+    if online:
+        err_console.print(
+            "[yellow]Peringatan:[/yellow] --online belum diimplementasikan (verifikasi "
+            "Crossref/OpenAlex dikerjakan di Tahap B). Flag diabaikan, tidak ada koneksi jaringan."
+        )
+    if semantic:
+        err_console.print(
+            "[yellow]Peringatan:[/yellow] --semantic belum diimplementasikan (roadmap v0.3). "
+            "Flag diabaikan."
+        )
+    if refs_dir != Path("refs") or refs_dir.exists():
+        err_console.print(
+            "[yellow]Catatan:[/yellow] pemeriksaan terhadap PDF di --refs-dir (kutipan, rumus, "
+            "kemiripan) belum aktif; folder ini belum dibaca."
+        )
+
+    try:
+        _document, report = run_check(manuscript, profile, rules_dir, lang)
+    except FileNotFoundError as exc:
+        available = ", ".join(list_profiles(resolve_rules_dir(rules_dir))) or "-"
+        err_console.print(f"[red]Error:[/red] {exc}\nProfil tersedia: {available}")
+        raise typer.Exit(code=1) from exc
+    except UnsupportedFormatError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+    except NotImplementedError as exc:
+        err_console.print(
+            f"[yellow]Belum tersedia:[/yellow] {exc} Gunakan file .md atau .docx untuk saat ini."
+        )
+        raise typer.Exit(code=NOT_IMPLEMENTED_EXIT) from exc
+    except ValueError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    TerminalReporter(console).render(report)
+
+    if html is not None:
+        HtmlReporter().write(report, html)
+        console.print(f"Laporan HTML disimpan di: [bold]{html}[/bold]")
+    if json_path is not None:
+        JsonReporter().write(report, json_path)
+        console.print(f"Laporan JSON disimpan di: [bold]{json_path}[/bold]")
+
+
+@app.command("verify-refs")
+def verify_refs(
+    refs_dir: Path = typer.Option(
+        Path("refs"),
+        "--refs-dir",
+        "-r",
+        help="Folder lokal berisi file PDF referensi asli.",
+    ),
+    manuscript: Path | None = typer.Option(
+        None,
+        "--manuscript",
+        "-m",
+        help="Naskah yang daftar pustakanya akan diverifikasi.",
+    ),
+    online: bool = typer.Option(False, "--online", help="Cek DOI/judul ke Crossref & OpenAlex."),
+    cache_db: Path = typer.Option(
+        Path(".naskah-lint/cache.sqlite3"),
+        "--cache-db",
+        help="Path file cache SQLite lokal.",
+    ),
+) -> None:
+    """[Belum diimplementasikan] Verifikasi daftar pustaka dan PDF di ./refs/."""
+    err_console.print(
+        "[yellow]Perintah 'verify-refs' belum diimplementasikan.[/yellow]\n"
+        "  * Verifikasi DOI/judul via Crossref & OpenAlex + cache SQLite: Tahap B (v0.1).\n"
+        "  * Pencocokan kutipan, angka, dan rumus ke PDF di ./refs/: v0.2.\n"
+        "Untuk saat ini gunakan 'naskah-lint check <file>' untuk memeriksa gaya tulisan dan "
+        "sinkronisasi sitasi."
+    )
+    raise typer.Exit(code=NOT_IMPLEMENTED_EXIT)
+
+
+@app.command()
+def init(
+    target_dir: Path = typer.Argument(
+        Path("."),
+        help="Direktori kerja proyek naskah mahasiswa.",
+    ),
+    profile: str = typer.Option(
+        "skripsi",
+        "--profile",
+        "-p",
+        help="Profil bawaan yang akan ditulis ke konfigurasi lokal.",
+    ),
+) -> None:
+    """Siapkan folder kerja lokal (./refs/ dan file konfigurasi awal)."""
+    refs_path = target_dir / "refs"
+    refs_path.mkdir(parents=True, exist_ok=True)
+
+    config_file = target_dir / ".naskah-lint.yaml"
+    if not config_file.exists():
+        config_file.write_text(
+            f"# Konfigurasi lokal naskah-lint\nprofile: {profile}\n"
+            "language: id\nrefs_dir: ./refs\n",
+            encoding="utf-8",
+        )
+
+    console.print(
+        f"[green]Selesai.[/green] Direktori referensi siap di [bold]{refs_path}[/bold] "
+        f"dan konfigurasi awal dibuat di [bold]{config_file}[/bold]. "
+        "(Catatan: .naskah-lint.yaml belum dibaca oleh 'check'; gunakan flag CLI.)"
+    )
+
+
+if __name__ == "__main__":
+    app()

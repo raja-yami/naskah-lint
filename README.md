@@ -1,0 +1,303 @@
+# `naskah-lint`
+
+**Linter kualitas tulisan akademik & alat verifikasi referensi lokal (*local-first*, open-source) untuk mahasiswa Indonesia (dukungan Bahasa Indonesia & Inggris).**
+
+> **Status Proyek Saat Ini (`v0.1` — Tahap A / MVP Offline End-to-End):**
+> Pipeline audit **offline** sudah berjalan penuh untuk berkas **`.md`** dan **`.docx`**: ekstraksi struktur & sitasi dasar (APA, Harvard, IEEE), **Anti-AI Slop Linter** (frasa klise, transisi kaku, sinyal format, *burstiness*), **sinkronisasi sitasi** dua arah, serta laporan **Terminal (`Rich`)**, **HTML mandiri**, dan **JSON**. Fitur yang masih berupa stub/roadmap: verifikasi DOI/judul online (`verify-refs` / `--online` di Tahap B), parser `.pdf` & `.tex`, pencocokan kutipan/rumus & kemiripan lokal ke `./refs/` (`v0.2`), serta audit semantik (`v0.3`).
+
+---
+
+## Daftar Isi
+
+1. [Ringkasan Singkat & Filosofi Proyek](#1-ringkasan-singkat--filosofi-proyek)
+2. [Apa yang Dibutuhkan (Prasyarat & Kebutuhan Sistem)](#2-apa-yang-dibutuhkan-prasyarat--kebutuhan-sistem)
+3. [Apa yang Bisa Dilakukan vs Apa yang Tidak Bisa Dilakukan](#3-apa-yang-bisa-dilakukan-vs-apa-yang-tidak-bisa-dilakukan)
+4. [Saran & Disclaimer Penggunaan AI (Sangat Penting!)](#4-saran--disclaimer-penggunaan-ai-sangat-penting)
+5. [Panduan Langkah demi Langkah (Step-by-Step)](#5-panduan-langkah-demi-langkah-step-by-step)
+6. [Do's and Don'ts](#6-dos-and-donts)
+7. [Saran Penggunaan Berdasarkan Jenis Dokumen](#7-saran-penggunaan-berdasarkan-jenis-dokumen)
+8. [Roadmap Pengembangan & Cara Berkontribusi](#8-roadmap-pengembangan--cara-berkontribusi)
+
+---
+
+## 1. Ringkasan Singkat & Filosofi Proyek
+
+Banyak mahasiswa kini memakai AI saat menyusun laporan praktikum, tugas kuliah, makalah, hingga skripsi. Masalah nyata yang paling sering muncul di lapangan bukan sekadar tata bahasa yang kaku, melainkan tiga hal berikut:
+
+1. **AI Slop:** Frasa klise terjemahan (*"di era digital yang berkembang pesat"*, *"memainkan peran penting"*, *"menggarisbawahi pentingnya"*), kata sambung mekanis yang berulang, tanda pisah panjang (`—`) berlebihan, dan ritme kalimat yang terlalu seragam.
+2. **Sitasi Fiktif:** AI mengarang nama penulis, tahun terbit, nama jurnal, atau nomor DOI yang sebenarnya tidak pernah ada.
+3. **Sitasi Asli tetapi Isinya Karangan:** Penulis dan judul jurnalnya memang nyata, tetapi **kutipan langsung, angka hasil ukur, rumus matematis, atau rangkuman temuan** yang ditulis AI tidak pernah muncul di dalam jurnal aslinya.
+
+**Posisi `naskah-lint`:**
+`naskah-lint` adalah **linter kualitas tulisan dan alat verifikasi referensi berbasis *local-first***. Alat ini **BUKAN** alat untuk mengelabui atau mem-bypass detektor AI komersial, dan **BUKAN** alat untuk mempermudah plagiarisme atau memoles tulisan hasil salin-tempel tanpa memahami sumbernya. Seluruh pemrosesan naskah dan PDF rujukan dijalankan secara lokal di komputer Anda sendiri demi menjaga kerahasiaan draf skripsi/penelitian.
+
+---
+
+## 2. Apa yang Dibutuhkan (Prasyarat & Kebutuhan Sistem)
+
+### A. Kebutuhan Wajib (Offline / Dasar)
+
+| Kebutuhan | Keterangan |
+| --- | --- |
+| **Python 3.11 atau lebih baru** | Dapat dijalankan di Windows, macOS, maupun Linux. |
+| **Terminal / Command Line dasar** | PowerShell / Command Prompt (Windows) atau Terminal (macOS/Linux). |
+| **Folder referensi lokal (`./refs/`)** | Folder di komputer Anda berisi file PDF jurnal, prosiding, atau e-book asli yang benar-benar Anda rujuk. |
+| **File naskah** | Rancangan dukungan format: `.docx` (Word), `.pdf`, `.tex` (LaTeX), dan `.md` (Markdown). |
+
+Dependensi inti proyek (berlisensi permisif, bebas dependensi AGPL seperti PyMuPDF/`fitz`):
+`python-docx`, `pypdf`, `pdfplumber`, `typer`, `rich`, `pydantic`, `PyYAML`, `httpx`, `rapidfuzz`, `rank-bm25`, dan `scikit-learn`.
+
+### B. Kebutuhan Opsional (Hanya untuk Fitur Tambahan)
+
+| Fitur Opsional | Kapan Dibutuhkan | Catatan Privasi |
+| --- | --- | --- |
+| **Koneksi Internet (`--online`)** | Hanya saat menjalankan verifikasi eksistensi DOI, judul, penulis, dan tahun ke database akademik terbuka (**Crossref** & **OpenAlex**). | Hanya metadata bibliografi (DOI/judul) yang dikirim untuk dicocokkan; **isi naskah Anda tidak pernah diunggah**. |
+| **LLM Lokal (misalnya Ollama) atau API BYOK (`--semantic`, `[semantic]`)** | Hanya untuk fitur audit kesesuaian rangkuman dan klaim semantik pada tahap v0.3 (`ClaimAuditor`). | Jika memakai **Ollama** di komputer sendiri, seluruh proses tetap 100% offline. |
+| **Local Web UI (`[ui]`)** | Opsional jika ingin antarmuka web lokal (roadmap v0.3 via `fastapi`, `uvicorn`, `jinja2`). | Berjalan di `localhost` komputer Anda sendiri. |
+
+---
+
+## 3. Apa yang Bisa Dilakukan vs Apa yang Tidak Bisa Dilakukan
+
+Agar ekspektasi tetap realistis dan jujur secara akademik, berikut batas kemampuan `naskah-lint` (mencakup rancangan penuh v0.1–v0.3):
+
+| Aspek | Yang BISA Dilakukan (`naskah-lint`) | Yang TIDAK BISA Dilakukan (Disclaimer Keterbatasan) |
+| --- | --- | --- |
+| **Gaya Bahasa & Pola AI** | Mendeteksi frasa klise terjemahan AI, transisi kaku beruntun, sinyal format (*em dash* berlebih, daftar poin berlabel tebal), dan pola panjang kalimat seragam pada naskah Bahasa Indonesia & Inggris lewat aturan YAML di `rules/`. | **Tidak bisa menjamin skor 0% pada detektor AI komersial** (seperti Turnitin AI Writing atau GPTZero), karena detektor tersebut bersifat probabilistik dan sering memicu *false positive* pada tulisan formal manusia. |
+| **Sinkronisasi Sitasi** | Mengecek kesesuaian antara sitasi in-text dan daftar pustaka (mendeteksi sitasi menggantung tanpa daftar pustaka, atau daftar pustaka yang tidak pernah dikutip). | Tidak mengoreksi secara otomatis gaya selingkung khusus tiap prodi/kampus secara menyeluruh tanpa penyesuaian aturan. |
+| **Keabsahan Referensi Online** | Memverifikasi keaslian judul, penulis, tahun, dan DOI ke database akademik terbuka (**Crossref** & **OpenAlex**) dengan cache SQLite lokal. | Tidak bisa memverifikasi naskah lokal internal kampus, laporan kerja praktik tak terindeks, atau artikel yang tidak memiliki metadata terbuka. |
+| **Anti-Fiktif Isi Referensi** | Memverifikasi apakah kutipan langsung, angka statistik, dan rumus yang tertulis di draf benar-benar ditemukan di dalam file PDF referensi lokal di folder `./refs/`. | **Tidak bisa memverifikasi buku cetak fisik atau jurnal berbayar jika file PDF aslinya tidak Anda sediakan di `./refs/`.** |
+| **Kemiripan Teks (Plagiarisme)** | Mendeteksi kemiripan lokal (*patchwriting* / salin-tempel mentah) terhadap koleksi PDF referensi Anda sendiri di `./refs/` secara 100% lokal. | **Tidak bisa menggantikan pengecekan plagiarisme global** berbasis indeks miliaran halaman web dan repositori universitas seperti **Turnitin** atau **iThenticate**. |
+| **Penilaian Ilmiah** | Memberi bukti objektif baris/paragraf bermasalah agar penulis melakukan peninjauan ulang. | **Tidak bisa menilai kedalaman orisinalitas ilmiah, kebaruan riset, atau validitas metodologi penelitian.** Keputusan akhir tetap pada penulis dan dosen pembimbing. |
+
+> Baca rincian lengkap keterbatasan teknis di [docs/limitations.md](docs/limitations.md).
+
+---
+
+## 4. Saran & Disclaimer Penggunaan AI (Sangat Penting!)
+
+### A. Saran Pemilihan AI: Prioritaskan AI dengan Fitur *Folder / Workspace Access*
+
+Jika Anda menggunakan AI sebagai asisten pendamping menulis atau menyunting naskah, **sangat disarankan memakai AI agent atau IDE yang memiliki akses langsung ke folder lokal (*workspace / filesystem access*)**—seperti **Google Antigravity**, **Kiro**, **Claude Code**, atau tool agentic serupa—dibandingkan sekadar memakai antarmuka chat web biasa.
+
+Mengapa demikian? Karena ada tiga kemampuan teknis yang dibutuhkan agar AI aman dipakai dalam konteks akademik:
+
+1. **Folder / File Accessing:**
+   AI dapat membaca langsung file PDF jurnal asli di dalam folder `./refs/`, membaca draf naskah lokal Anda, dan membaca daftar aturan di `rules/`. AI tidak perlu "mengira-ngira" isi jurnal dari ingatannya.
+2. **Terminal / CLI Execution:**
+   AI dapat menjalankan perintah `naskah-lint` langsung di terminal workspace, membaca hasil audit terstruktur (terminal/JSON), lalu menunjukkan bagian mana yang keliru berdasarkan bukti nyata dari laporan audit.
+3. **Context Grounding:**
+   Dengan membaca file PDF lokal di `./refs/` secara langsung, Anda dapat memaksa AI untuk mengutip, meringkas, dan menurunkan rumus **hanya dari file sumber yang benar-benar ada di workspace lokal**, disertai nomor halaman dan kutipan asli—bukan dari parameter/memori model yang rawan halusinasi.
+
+### B. Hal yang AI Boleh vs Tidak Boleh Lakukan Saat Membantu Menulis
+
+| Boleh Dilakukan AI (Pendampingan Sehat) | TIDAK Boleh Dilakukan AI (Berisiko Pelanggaran Akademik) |
+| --- | --- |
+| Membaca PDF di `./refs/` untuk membantu Anda menemukan halaman yang memuat definisi, angka, atau rumus tertentu. | Mengarang sitasi, DOI, angka pengukuran laboratorium, data responden, atau rumus tanpa bukti file sumber asli. |
+| Menjalankan `naskah-lint` untuk menandai kalimat klise, transisi kaku, atau sitasi yang belum sinkron. | Menulis seluruh Bab I–V, analisis data, atau kesimpulan penelitian tanpa proses berpikir dan verifikasi Anda sendiri. |
+| Membantu memperbaiki ejaan EYD V, kejelasan struktur paragraf, dan variasi kalimat dari draf yang sudah Anda tulis. | Menyalin-tempel hasil parafrase mentah dari PDF sumber tanpa mencantumkan sitasi atau tanpa memahami maknanya. |
+
+### C. Disclaimer Akademik
+
+- **Patuhi selalu pedoman etika penggunaan AI di perguruan tinggi, fakultas, atau program studi Anda masing-masing.** Beberapa mata kuliah atau pembimbing melarang penggunaan AI generatif untuk penyusunan draf; gunakan hanya sesuai batas yang diizinkan (misalnya sebatas penyuntingan ejaan atau pengecekan kelengkapan sitasi).
+- Semua hasil audit `naskah-lint` maupun saran perbaikan dari AI **bersifat alat bantu pendukung**. Penulis tetap bertanggung jawab penuh atas keabsahan data penelitian, penurunan rumus, ketepatan kutipan, dan isi karya ilmiah yang dikumpulkan atau dipublikasikan.
+
+---
+
+## 5. Panduan Langkah demi Langkah (Step-by-Step)
+
+> **Catatan Status Saat Ini:** Perintah `naskah-lint check` (untuk `.md` dan `.docx`, mode offline), `naskah-lint init`, `--help`, dan `--version` sudah berjalan penuh. Perintah `verify-refs` serta flag `--online`, `--refs-dir`, dan `--semantic` saat ini masih berupa stub (menampilkan catatan jujur tanpa koneksi jaringan). Lihat [Roadmap](#8-roadmap-pengembangan--cara-berkontribusi).
+
+### Langkah 1: Persiapan & Instalasi
+
+Pastikan Python 3.11+ sudah terpasang (`python --version`), lalu clone repositori dan buat *virtual environment*:
+
+```bash
+git clone https://github.com/naskah-lint/naskah-lint.git
+cd naskah-lint
+
+# Buat dan aktifkan virtual environment
+python -m venv .venv
+```
+
+Aktifkan `.venv`:
+- **Windows (PowerShell):** `.venv\Scripts\Activate.ps1`
+- **macOS / Linux:** `source .venv/bin/activate`
+
+Pasang paket dalam mode editable:
+
+```bash
+pip install -e .
+```
+
+*(Opsional jika memakai `uv`: `uv pip install -e .`. Untuk kontributor pengembang tambahkan `.[dev]`; untuk modul audit semantik tambahkan `.[semantic]`.)*
+
+Cek apakah CLI sudah terbaca:
+
+```bash
+naskah-lint --help
+```
+
+### Langkah 2: Menyiapkan Struktur Kerja Naskah
+
+Di folder proyek tulisan Anda, jalankan inisialisasi awal:
+
+```bash
+naskah-lint init
+```
+
+Perintah tersebut menyiapkan folder `./refs/` dan file konfigurasi awal `.naskah-lint.yaml`. Setelah itu:
+1. Simpan file draf Anda (misalnya `skripsi_bab1.docx`, `makalah.tex`, atau `laporan.md`) di folder kerja lokal Anda.
+2. Kumpulkan seluruh file PDF jurnal atau buku asli yang benar-benar Anda rujuk ke dalam folder `./refs/`.
+3. Pastikan folder draf dan `./refs/` tidak terunggah ke GitHub publik (sudah dilindungi oleh `.gitignore` bawaan repositori ini).
+
+### Langkah 3: Menjalankan Pemeriksaan Cepat (Offline — Aktif di v0.1 Tahap A)
+
+Untuk pemeriksaan lokal (Anti-AI Slop + Sinkronisasi Sitasi tanpa koneksi internet) pada file `.md` atau `.docx`:
+
+```bash
+naskah-lint check draf_anda.docx --profile skripsi --lang auto
+```
+
+Anda dapat menambahkan `--lang id` atau `--lang en` untuk membatasi aturan ke satu bahasa, serta `--html laporan_audit.html` atau `--json laporan_audit.json` untuk menyimpan hasil laporan:
+
+```bash
+naskah-lint check draf_anda.docx --profile skripsi --html laporan_audit.html --json laporan_audit.json
+```
+
+### Langkah 4: Audit Penuh dengan Referensi Online & `./refs/` *(Tahap B & v0.2)*
+
+*(Catatan: Flag `--online` akan aktif di **Tahap B**, sedangkan pencocokan ke `./refs/` aktif di **v0.2**.)*
+
+Untuk audit lengkap dengan verifikasi metadata DOI/judul ke Crossref & OpenAlex, pengecekan kutipan/rumus terhadap `./refs/`, dan penyimpanan laporan HTML:
+
+```bash
+naskah-lint check draf_anda.docx --profile skripsi --refs-dir ./refs --online --html laporan_audit.html
+```
+
+Untuk memeriksa daftar pustaka & indeks PDF di `./refs/` secara terpisah *(tersedia mulai Tahap B / v0.2)*:
+
+```bash
+naskah-lint verify-refs --refs-dir ./refs --manuscript draf_anda.docx --online
+```
+
+### Langkah 5: (Opsional) Audit Rangkuman/Klaim Semantik Lokal dengan Ollama
+
+Jika Anda menginstal fitur opsional `[semantic]` dan menjalankan server **Ollama** secara lokal di komputer Anda (misalnya model `llama3.1:8b`), aktifkan flag `--semantic` *(tersedia pada milestone v0.3)*:
+
+```bash
+naskah-lint check draf_anda.docx --profile skripsi --refs-dir ./refs --semantic
+```
+
+### Langkah 6: Membaca Hasil Laporan & Menindaklanjuti Temuan
+
+1. Buka hasil laporan di terminal atau buka file `laporan_audit.html` di browser lokal Anda.
+2. Fokus terlebih dahulu pada temuan tingkat `critical` / `error` (misalnya sitasi yang tidak ada di daftar pustaka, DOI tidak valid, atau kutipan/rumus yang tidak cocok dengan PDF di `./refs/`).
+3. Untuk temuan `warning` / `info` dari *slop linter*, baca kembali kalimat yang ditandai dan perbaiki secara manual agar argumen lebih konkret, spesifik, dan sesuai suara tulisan Anda sendiri.
+4. Jika memakai AI agent dengan akses folder (seperti Google Antigravity, Kiro, atau Claude Code), minta AI membuka file PDF terkait di `./refs/` beserta nomor halamannya sebelum merevisi klaim atau rumus.
+
+---
+
+## 6. Do's and Don'ts
+
+### Do's (Lakukan)
+
+- **Simpan semua PDF sumber asli di `./refs/` sejak awal menulis.** Jangan menunda pengumpulan referensi hingga bab akhir.
+- **Selalu verifikasi rumus, satuan, dan angka statistik langsung ke halaman PDF aslinya** apabila rumus atau ringkasan awal berasal dari AI.
+- **Gunakan peringatan *slop linter* sebagai bahan refleksi substansi:** tanyakan pada diri sendiri *"Apakah kalimat ini sudah menyebut fakta/metode yang jelas, atau hanya pengisi kalimat?"*
+- **Cek sinkronisasi sitasi secara berkala** setiap selesai menulis satu subbab agar tidak ada referensi tertinggal atau sitasi yatim.
+- **Gunakan `.gitignore` saat menyimpan proyek di Git** agar naskah pribadi tidak terbuka ke publik.
+
+### Don'ts (Jangan Lakukan)
+
+- **Jangan pernah menerima rumus, angka eksperimen, atau kutipan langsung dari AI tanpa mencocokkan halaman sumbernya di `./refs/`.**
+- **Jangan pernah meng-commit folder draf pribadi, file `.docx`/`.pdf` skripsi, atau file `.env` berisi API key ke repositori publik.**
+- **Jangan memperbaiki temuan *slop linter* hanya dengan mengganti sinonim secara mekanis** (misalnya sekadar menukar *"penting"* menjadi *"krusial"*). Perbaiki struktur informasi dan bukti di dalam kalimatnya.
+- **Jangan mengandalkan `naskah-lint` sebagai satu-satunya tolok ukur kelayakan naskah** atau sebagai pengganti pemeriksaan Turnitin dan arahan dosen pembimbing.
+
+---
+
+## 7. Saran Penggunaan Berdasarkan Jenis Dokumen
+
+| Jenis Dokumen | Profil CLI (`--profile`) | Fokus Pemeriksaan yang Disarankan |
+| --- | --- | --- |
+| **Laporan Praktikum** | `laporan_praktikum` | Kewajaran bahasa (tidak terjemahan kaku), konsistensi angka hasil pengamatan/pengukuran terhadap modul atau referensi di `./refs/`, serta kecocokan sitasi dasar. |
+| **Tugas Kuliah / Esai** | `makalah` | Deteksi frasa klise AI dan transisi mekanis yang berulang, kejelasan argumen per paragraf, sinkronisasi sitasi, dan pengecekan *patchwriting* terhadap bacaan wajib. |
+| **Makalah (Seminar / Jurnal)** | `makalah` | Seluruh cek `slop_linter`, `citation_sync`, `bib_verifier` (`--online` untuk validasi DOI), `source_grounding`, serta `similarity` lokal terhadap PDF rujukan. |
+| **Skripsi / Tugas Akhir** | `skripsi` | Profil paling ketat: ambang variasi kalimat (*burstiness*) lebih tinggi, rasio transisi kaku lebih ketat, verifikasi DOI/judul seluruh pustaka, pencocokan kutipan/rumus ke `./refs/`, dan audit *patchwriting* per bab. |
+
+Contoh perintah per profil:
+
+```bash
+# Laporan praktikum (cepat & offline)
+naskah-lint check laporan_modul3.docx --profile laporan_praktikum
+
+# Makalah (termasuk cek DOI online — aktif di Tahap B)
+naskah-lint check makalah_uas.docx --profile makalah --online
+
+# Skripsi (audit ketat + laporan HTML mandiri)
+naskah-lint check bab1_3_skripsi.docx --profile skripsi --html audit_skripsi.html
+```
+
+---
+
+## 8. Roadmap Pengembangan & Cara Berkontribusi
+
+### Roadmap Pengembangan
+
+- **v0.0 — Pondasi & Dokumentasi Awal (`Selesai`)**
+  - Struktur folder repositori, `AGENTS.md`, lisensi MIT, `.gitignore` ramah privasi, konfigurasi `pyproject.toml`.
+  - Skema data inti Pydantic v2 (`Document`, `Citation`, `Issue`, `AuditReport`).
+  - Loader profil YAML, `JsonReporter`, serta paket awal aturan YAML (`rules/id/`, `rules/en/`, `rules/profiles/`).
+- **v0.1 Tahap A — Core Pipeline Offline End-to-End (`Selesai`)**
+  - Parser `MarkdownParser` (`markdown_parser.py`), `DocxParser` (*best-effort* via `python-docx`), dan `CitationExtractor` (heuristik APA, Harvard, IEEE) serta `assemble_document()`.
+  - Analyzer offline: `SlopLinter` (frasa klise, transisi kaku, sinyal format, *burstiness*) dan `CitationSyncAnalyzer` (sitasi yatim dua arah, duplikat, ketidakcocokan gaya).
+  - Reporter `TerminalReporter` (`Rich`), `HtmlReporter` (HTML mandiri satu file tanpa CDN), `JsonReporter`, orkestrator `pipeline.py`, dan CLI `naskah-lint check` (`--profile`, `--lang`, `--html`, `--json`, `--rules-dir`).
+- **v0.1 Tahap B — Verifikasi Bibliografi Online & Cache Lokal (`Berikutnya`)**
+  - Implementasi `BibVerifier` (cek DOI & judul ke Crossref & OpenAlex via `httpx`), `LocalCache` SQLite (`storage/cache.py`), dan perintah `verify-refs` / flag `--online`.
+  - Penambahan parser `.tex` (`LatexParser`).
+- **v0.2 — Anti-Fiktif Lokal & Similarity (`Direncanakan`)**
+  - Implementasi `PdfParser` berbasis `pypdf`/`pdfplumber` untuk indeks halaman `./refs/`.
+  - Implementasi `SourceGroundingAnalyzer` (pencocokan kutipan langsung, angka, dan rumus terhadap PDF lokal) dan `LocalSimilarityAnalyzer` (BM25, TF-IDF, dan fuzzy *patchwriting pre-check*).
+- **v0.3 — Semantic Audit & Local Web UI (`Direncanakan`)**
+  - Implementasi `ClaimAuditor` (audit rangkuman/parafrase terhadap potongan PDF `./refs/` memakai Ollama lokal atau API BYOK opsional).
+  - Antarmuka web lokal opsional (`[ui]`) untuk peninjauan interaktif.
+
+### Cara Berkontribusi (Termasuk Mahasiswa Non-Programmer)
+
+Anda tidak harus bisa memrogram Python untuk ikut membantu menyempurnakan `naskah-lint`:
+
+1. **Menambah Daftar Frasa Klise AI (Paling Mudah):**
+   - Buka [rules/id/ai_slop_phrases.yaml](rules/id/ai_slop_phrases.yaml) atau [rules/en/ai_slop_phrases.yaml](rules/en/ai_slop_phrases.yaml).
+   - Tambahkan frasa terjemahan AI atau pola transisi kaku yang sering Anda temui, lengkapi dengan alasan dan saran perbaikannya, lalu ajukan **Pull Request** atau buka Issue lewat template [Usulan Aturan Anti-Slop Baru](.github/ISSUE_TEMPLATE/new_slop_rule.md).
+2. **Kontribusi Kode & Pengujian:**
+   - Baca [AGENTS.md](AGENTS.md) dan [CONTRIBUTING.md](CONTRIBUTING.md) sebelum mengirim Pull Request.
+   - Seluruh kontribusi fitur wajib menjaga kepatuhan lisensi permisif (MIT, tanpa AGPL) dan menyertakan pembaruan `README.md` bila memengaruhi fitur, CLI, skema, atau batasan sistem.
+
+---
+
+## Struktur Direktori Proyek
+
+Detail arsitektur 4-layer dapat dilihat di [docs/architecture.md](docs/architecture.md) dan panduan skema aturan di [docs/writing-rules.md](docs/writing-rules.md).
+
+```text
+naskah-lint/
+├── .github/                  # Template issue & workflow CI
+├── docs/                     # Dokumentasi arsitektur, aturan YAML, & keterbatasan
+├── rules/                    # Aturan YAML (id/, en/) dan profil (profiles/)
+├── src/naskah_lint/
+│   ├── cli.py                # Antarmuka CLI Typer
+│   ├── config.py             # Loader profil & validator aturan YAML
+│   ├── pipeline.py           # Orkestrator alur offline parser -> analyzer -> reporter
+│   ├── textutils.py          # Pemisah kalimat, penghitung kata, & statistik burstiness
+│   ├── models/               # Skema data Pydantic v2 (schemas.py)
+│   ├── parsers/              # Layer 1: Ekstraksi dokumen (.md, .docx, stub .pdf/.tex) & sitasi
+│   ├── analyzers/            # Layer 2: Linter, sinkronisasi sitasi, & stub verifikasi/similarity
+│   ├── storage/              # Layer 3: Cache SQLite lokal (stub untuk Tahap B)
+│   └── reporters/            # Layer 4: Output Terminal, HTML mandiri, dan JSON
+├── tests/                    # Unit test & fixtures lokal
+├── AGENTS.md                 # Aturan permanen repository & standar pengembangan
+├── CONTRIBUTING.md           # Panduan kontribusi komunitas
+├── LICENSE                   # MIT License
+└── pyproject.toml            # Konfigurasi paket Python 3.11+ & CLI naskah-lint
+```

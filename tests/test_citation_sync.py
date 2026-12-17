@@ -1,0 +1,91 @@
+"""CitationSyncAnalyzer tests on parsed documents and hand-built citations."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from naskah_lint.analyzers.citation_sync import CitationSyncAnalyzer
+from naskah_lint.models.schemas import Citation, Document
+from naskah_lint.parsers.markdown_parser import MarkdownParser
+
+
+def parse(source: str) -> Document:
+    return MarkdownParser().parse_text(source, Path("t.md"))
+
+
+def rule_ids(doc: Document) -> list[str]:
+    return sorted(i.rule_id for i in CitationSyncAnalyzer().analyze(doc))
+
+
+def test_sample_has_one_orphan_and_one_uncited(sample_md: Path) -> None:
+    issues = CitationSyncAnalyzer().analyze(MarkdownParser().parse(sample_md))
+    by_id = {i.rule_id: i for i in issues}
+    assert sorted(by_id) == ["CITE-001", "CITE-002"]
+    assert by_id["CITE-001"].evidence["key"] == "hidayat2021"
+    assert by_id["CITE-001"].location is not None
+    assert by_id["CITE-001"].location.line_number == 9
+    assert "Wijaya" in (by_id["CITE-002"].excerpt or "")
+
+
+def test_fully_synced_document_is_clean() -> None:
+    doc = parse(
+        "# T\n\nIsi (Sari, 2020).\n\n## Daftar Pustaka\n\nSari, D. (2020). Judul. Jurnal.\n"
+    )
+    assert rule_ids(doc) == []
+
+
+def test_missing_bibliography_section() -> None:
+    doc = parse("# T\n\nIsi (Sari, 2020) dan (Putra, 2019).\n")
+    assert rule_ids(doc) == ["CITE-004"]
+
+
+def test_year_suffix_matching() -> None:
+    doc = parse(
+        "# T\n\nIsi (Sari, 2020) dan (Putra, 2019a).\n\n## Daftar Pustaka\n\n"
+        "Sari, D. (2020a). A. J.\nSari, D. (2020b). B. J.\nPutra, A. (2019). C. J.\n"
+    )
+    ids = rule_ids(doc)
+    assert "CITE-001" in ids  # putra2019a tidak ada, entri hanya putra2019
+    assert "CITE-003" not in ids
+    assert "CITE-002" in ids  # putra2019 tidak terkait ke 2019a
+
+
+def test_duplicate_author_year_is_ambiguous() -> None:
+    doc = parse(
+        "# T\n\nIsi (Sari, 2020).\n\n## Daftar Pustaka\n\nSari, D. (2020). A. J.\nSari, D. (2020). B. J.\n"
+    )
+    assert "CITE-003" in rule_ids(doc)
+
+
+def test_ieee_numeric_sync() -> None:
+    doc = parse(
+        "# T\n\nIsi [1], [3].\n\n## References\n\n"
+        '[1] A. Sari, "Satu," 2020.\n[2] B. Putra, "Dua," 2019.\n'
+    )
+    issues = CitationSyncAnalyzer().analyze(doc)
+    assert sorted((i.rule_id, i.evidence["key"]) for i in issues) == [
+        ("CITE-001", "3"),
+        ("CITE-002", "2"),
+    ]
+
+
+def test_style_mismatch_skips_matching() -> None:
+    doc = parse("# T\n\nIsi [1].\n\n## Daftar Pustaka\n\nSari, D. (2020). A. J.\n")
+    assert rule_ids(doc) == ["CITE-006"]
+
+
+def test_unparseable_entry_is_info() -> None:
+    doc = parse(
+        "# T\n\nIsi (Sari, 2020).\n\n## Daftar Pustaka\n\nSari, D. (2020). A. J.\nCatatan bebas tanpa pola\n"
+    )
+    ids = rule_ids(doc)
+    assert ids == ["CITE-005"]
+
+
+def test_no_citations_no_issues_for_empty_document() -> None:
+    doc = Document(path=Path("x.md"))
+    assert CitationSyncAnalyzer().analyze(doc) == []
+    doc.bibliography_entries = [
+        Citation(raw_text="x", citation_key="a2020", is_bibliography_entry=True)
+    ]
+    assert rule_ids(doc) == ["CITE-002"]

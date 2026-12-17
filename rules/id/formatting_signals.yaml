@@ -1,0 +1,42 @@
+version: "1.0"
+language: id
+category: formatting_signals
+description: >
+  Sinyal format struktural dan ritme kalimat (burstiness) yang sering muncul
+  pada teks akademik hasil salin-tempel dari antarmuka chat AI.
+
+rules:
+  - id: ID-FMT-001
+    severity: warning
+    match_type: regex
+    pattern: "\\s—\\s|—"
+    max_allowed_per_1000_words: 2
+    description: >
+      Penggunaan tanda pisah panjang (em dash: —) berlebihan di luar konvensi
+      penulisan akademik Bahasa Indonesia (EYD V lebih umum memakai koma atau tanda kurung).
+    suggestion: >
+      Ganti tanda pisah panjang dengan tanda koma, titik, atau tanda kurung sesuai konteks.
+
+  - id: ID-FMT-002
+    severity: warning
+    match_type: regex
+    pattern: "^\\s*[-*•]\\s+\\*\\*[^*:\\n]{2,60}:\\*\\*"
+    min_cluster_count: 3
+    description: >
+      Pola daftar poin berlabel tebal dengan titik dua ('- **Aspek:** penjelasan')
+      yang berulang pada bagian narasi kajian pustaka atau pembahasan.
+    suggestion: >
+      Ubah poin argumen menjadi paragraf analitis yang menghubungkan antargagasan
+      dan menyertakan sitasi sumber primer.
+
+  - id: ID-FMT-003
+    severity: info
+    match_type: burstiness
+    min_sentences: 8
+    min_std_dev_words: 4.5
+    description: >
+      Variasi panjang kalimat (burstiness) sangat rendah; panjang kalimat terlalu
+      seragam dari awal hingga akhir bagian.
+    suggestion: >
+      Padukan kalimat ringkas untuk penegasan hasil dengan kalimat majemuk bertingkat
+      untuk menjelaskan relasi metodologis.

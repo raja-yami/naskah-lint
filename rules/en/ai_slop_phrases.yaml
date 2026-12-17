@@ -1,0 +1,44 @@
+version: "1.0"
+language: en
+category: ai_slop_phrases
+description: >
+  English academic AI-slop phrases commonly produced in unedited LLM drafts
+  (useful for international papers, abstracts, or bilingual theses).
+
+rules:
+  - id: EN-SLOP-001
+    severity: warning
+    match_type: phrase
+    case_sensitive: false
+    patterns:
+      - "delve into"
+      - "in today's fast-paced"
+      - "ever-evolving landscape"
+      - "rich tapestry"
+      - "a testament to"
+    description: "Generic LLM rhetorical filler rarely found in concise scholarly prose."
+    suggestion: "Replace with plain, domain-specific phrasing stating the actual object of study."
+
+  - id: EN-SLOP-002
+    severity: warning
+    match_type: phrase
+    case_sensitive: false
+    patterns:
+      - "underscores the importance of"
+      - "plays a pivotal role in"
+      - "it is worth noting that"
+      - "serves as a bridge between"
+    description: "Vague importance-inflation phrase lacking concrete mechanism or citation."
+    suggestion: "State the measurable effect or cited finding directly."
+
+  - id: EN-SLOP-003
+    severity: info
+    match_type: phrase
+    case_sensitive: false
+    patterns:
+      - "comprehensive and holistic"
+      - "multifaceted approach"
+      - "seamless integration"
+      - "paving the way for future"
+    description: "Abstract buzzword stacking without empirical specificity."
+    suggestion: "Specify the exact parameters, pipeline stages, or boundary conditions."

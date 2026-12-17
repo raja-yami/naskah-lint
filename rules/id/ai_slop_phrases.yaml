@@ -1,0 +1,90 @@
+version: "1.0"
+language: id
+category: ai_slop_phrases
+description: >
+  Daftar frasa klise terjemahan AI berbahasa Indonesia yang sering muncul
+  pada draf laporan, makalah, dan skripsi hasil generasi LLM mentah.
+
+rules:
+  - id: ID-SLOP-001
+    severity: warning
+    match_type: phrase
+    case_sensitive: false
+    patterns:
+      - "di era digital yang berkembang pesat"
+      - "di era globalisasi yang semakin maju"
+      - "di tengah pesatnya perkembangan teknologi"
+      - "dalam lanskap yang terus berubah"
+    description: "Pembukaan klise generik yang menunda inti masalah penelitian."
+    suggestion: >
+      Langsung sebutkan konteks spesifik objek kajian, data, atau fenomena
+      yang diteliti tanpa kalimat pengantar umum.
+    exceptions:
+      - "Konteks kutipan langsung dari sumber primer."
+
+  - id: ID-SLOP-002
+    severity: warning
+    match_type: phrase
+    case_sensitive: false
+    patterns:
+      - "penting untuk dicatat bahwa"
+      - "perlu digarisbawahi bahwa"
+      - "menggarisbawahi pentingnya"
+      - "tak dapat dipungkiri bahwa"
+    description: "Penekanan retoris khas terjemahan 'it is worth noting that' atau 'underscores the importance'."
+    suggestion: >
+      Hapus frasa pembuka dan langsung tuliskan fakta atau argumennya disertai
+      sitasi pendukung.
+
+  - id: ID-SLOP-003
+    severity: warning
+    match_type: phrase
+    case_sensitive: false
+    patterns:
+      - "memainkan peran penting dalam"
+      - "memegang peranan krusial dalam"
+      - "berperan sebagai jembatan antara"
+      - "menjembatani kesenjangan antara"
+    description: "Metafora generik tanpa penjelasan mekanisme kausal yang terukur."
+    suggestion: >
+      Jelaskan peran spesifiknya dengan kata kerja konkret (misal: menurunkan
+      latensi, memvalidasi input, atau memengaruhi variabel X sebesar Y).
+
+  - id: ID-SLOP-004
+    severity: info
+    match_type: phrase
+    case_sensitive: false
+    patterns:
+      - "secara holistik dan komprehensif"
+      - "pendekatan yang komprehensif dan terintegrasi"
+      - "solusi yang inovatif dan efektif"
+      - "membuka peluang baru yang menjanjikan"
+    description: "Tumpukan kata sifat abstrak yang terdengar meyakinkan tetapi miskin bukti."
+    suggestion: >
+      Ganti kata sifat abstrak dengan cakupan metode, metrik evaluasi, atau
+      batasan ruang lingkup yang nyata.
+
+  - id: ID-SLOP-005
+    severity: warning
+    match_type: phrase
+    case_sensitive: false
+    patterns:
+      - "menyelami lebih dalam"
+      - "mengupas tuntas"
+      - "permadani yang kaya"
+      - "merupakan bukti nyata dari"
+    description: "Terjemahan harfiah idiom AI bahasa Inggris ('delve into', 'rich tapestry', 'testament to')."
+    suggestion: >
+      Gunakan istilah akademik Bahasa Indonesia baku yang lugas sesuai KBBI dan EYD V.
+
+  - id: ID-SLOP-006
+    severity: info
+    match_type: phrase
+    case_sensitive: false
+    patterns:
+      - "sebagai kesimpulan, dapat disimpulkan bahwa"
+      - "pada akhirnya, penelitian ini menunjukkan"
+      - "masa depan penelitian ini tampak cerah"
+    description: "Penutup klise atau pleonasme yang mengulang kata kesimpulan secara mekanis."
+    suggestion: >
+      Tutup bagian dengan temuan utama, angka hasil uji, atau keterbatasan studi secara ringkas.

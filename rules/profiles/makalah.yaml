@@ -1,0 +1,29 @@
+name: makalah
+description: >
+  Profil standar untuk makalah tugas kuliah, esai ilmiah, dan naskah artikel
+  jurnal/prosiding. Mengaktifkan cek slop, sinkronisasi sitasi, verifikasi
+  DOI/judul, serta pemeriksaan kemiripan dan sumber lokal.
+
+languages:
+  - id
+  - en
+
+enabled_rule_files:
+  - id/ai_slop_phrases.yaml
+  - id/rigid_transitions.yaml
+  - id/formatting_signals.yaml
+  - en/ai_slop_phrases.yaml
+
+thresholds:
+  min_sentence_burstiness_std: 4.5
+  max_rigid_transition_ratio: 0.25
+  local_similarity_warning: 0.78
+  local_similarity_error: 0.88
+
+checks:
+  slop_linter: true
+  citation_sync: true
+  bib_verifier: true
+  source_grounding: true
+  similarity: true
+  claim_auditor: false
