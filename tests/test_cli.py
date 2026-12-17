@@ -63,17 +63,57 @@ def test_check_pdf_and_tex_report_not_implemented(tmp_path: Path) -> None:
         assert "Belum tersedia" in result.output
 
 
-def test_stub_flags_warn_honestly(sample_md: Path) -> None:
-    result = runner.invoke(app, ["check", str(sample_md), "--online", "--semantic"])
+def test_stub_flags_warn_honestly(sample_md: Path, tmp_path: Path) -> None:
+    cache_db = tmp_path / "cache.sqlite3"
+    result = runner.invoke(
+        app,
+        ["check", str(sample_md), "--semantic", "--cache-db", str(cache_db)],
+    )
     assert result.exit_code == 0
-    assert "--online belum diimplementasikan" in result.output
     assert "--semantic belum diimplementasikan" in result.output
 
 
-def test_verify_refs_is_an_honest_stub() -> None:
-    result = runner.invoke(app, ["verify-refs"])
-    assert result.exit_code == 2
-    assert "belum diimplementasikan" in result.output
+def test_verify_refs_requires_manuscript_for_now_and_runs_with_cache(
+    sample_md: Path,
+    tmp_path: Path,
+) -> None:
+    without_ms = runner.invoke(app, ["verify-refs"])
+    assert without_ms.exit_code == 2
+    assert "--manuscript" in without_ms.output
+
+    with_ms = runner.invoke(
+        app,
+        ["verify-refs", "--manuscript", str(sample_md), "--cache-db", str(tmp_path / "c.sqlite3")],
+    )
+    assert with_ms.exit_code == 0, with_ms.output
+    assert "mode offline" in with_ms.output
+
+
+def test_check_online_flag_invokes_bib_verifier(
+    sample_md: Path,
+    tmp_path: Path,
+    monkeypatch: object,
+) -> None:
+    from naskah_lint.analyzers.bib_verifier import BibVerifier, VerificationResult
+
+    called: list[bool] = []
+
+    def fake_verify(
+        self: BibVerifier,
+        entries: list[object],
+        *,
+        online: bool = False,
+    ) -> VerificationResult:
+        called.append(online)
+        return VerificationResult(checked_count=len(entries), network_queries=len(entries))
+
+    monkeypatch.setattr(BibVerifier, "verify_with_result", fake_verify)  # type: ignore[attr-defined]
+    result = runner.invoke(
+        app,
+        ["check", str(sample_md), "--online", "--cache-db", str(tmp_path / "c.sqlite3")],
+    )
+    assert result.exit_code == 0, result.output
+    assert called == [True]
 
 
 def test_init_creates_workspace(tmp_path: Path) -> None:

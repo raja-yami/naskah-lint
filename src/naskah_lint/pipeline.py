@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from naskah_lint import __version__
+from naskah_lint.analyzers.bib_verifier import BibVerifier
 from naskah_lint.analyzers.citation_sync import CitationSyncAnalyzer
 from naskah_lint.analyzers.slop_linter import SlopLinter
 from naskah_lint.config import load_profile, resolve_rules_dir
@@ -15,9 +16,9 @@ from naskah_lint.parsers.docx_parser import DocxParser
 from naskah_lint.parsers.latex_parser import LatexParser
 from naskah_lint.parsers.markdown_parser import MarkdownParser
 from naskah_lint.parsers.pdf_parser import PdfParser
+from naskah_lint.storage.cache import DEFAULT_CACHE_PATH, LocalCache
 
 STUB_CHECKS: dict[str, str] = {
-    "bib_verifier": "verifikasi DOI/judul via Crossref & OpenAlex (Tahap B, v0.1)",
     "source_grounding": "pencocokan kutipan/angka/rumus ke ./refs/ (v0.2)",
     "similarity": "kemiripan lokal terhadap ./refs/ (v0.2)",
     "claim_auditor": "audit klaim semantik (v0.3)",
@@ -44,8 +45,11 @@ def run_check(
     profile: str = "skripsi",
     rules_dir: Path | None = None,
     language: str = "auto",
+    *,
+    online: bool = False,
+    cache_db: Path = DEFAULT_CACHE_PATH,
 ) -> tuple[Document, AuditReport]:
-    """Parse `path` and run all implemented offline analyzers for the given profile."""
+    """Parse `path` and run all implemented analyzers for the given profile."""
     rules = resolve_rules_dir(rules_dir)
     config = load_profile(profile, rules)
     document = select_parser(path).parse(path, language)
@@ -60,6 +64,14 @@ def run_check(
         metrics.update(linter.compute_metrics(document))
     if config.checks.get("citation_sync", True):
         issues.extend(CitationSyncAnalyzer().analyze(document))
+    if online or config.checks.get("bib_verifier", False):
+        verifier = BibVerifier(cache=LocalCache(cache_db))
+        bib_result = verifier.verify_with_result(document.bibliography_entries, online=online)
+        issues.extend(bib_result.issues)
+        notes.extend(bib_result.notes)
+        metrics["bib_checked"] = bib_result.checked_count
+        metrics["bib_cache_hits"] = bib_result.cache_hits
+        metrics["bib_network_queries"] = bib_result.network_queries
 
     for name, label in STUB_CHECKS.items():
         if config.checks.get(name):
@@ -76,6 +88,44 @@ def run_check(
         issues=issues,
         notes=notes,
         metrics=metrics,
+    )
+    report.recompute_summary(document)
+    return document, report
+
+
+def run_verify_refs(
+    manuscript: Path,
+    *,
+    online: bool = False,
+    cache_db: Path = DEFAULT_CACHE_PATH,
+    refs_dir: Path | None = None,
+) -> tuple[Document, AuditReport]:
+    """Verify bibliography entries in `manuscript` against local cache and Crossref/OpenAlex."""
+    document = select_parser(manuscript).parse(manuscript, "auto")
+    verifier = BibVerifier(cache=LocalCache(cache_db))
+    bib_result = verifier.verify_with_result(document.bibliography_entries, online=online)
+
+    notes = list(bib_result.notes)
+    if refs_dir is not None and (refs_dir != Path("refs") or refs_dir.exists()):
+        notes.append(
+            f"Catatan: pencocokan isi PDF di '{refs_dir}' belum aktif (roadmap v0.2); "
+            "verifikasi saat ini memeriksa metadata daftar pustaka."
+        )
+    for warning in document.metadata.get("parse_warnings", []):
+        notes.append(f"Parser: {warning}")
+
+    report = AuditReport(
+        tool_version=__version__,
+        document_path=manuscript,
+        profile="verify-refs",
+        issues=bib_result.issues,
+        notes=notes,
+        metrics={
+            "bib_checked": bib_result.checked_count,
+            "bib_cache_hits": bib_result.cache_hits,
+            "bib_network_queries": bib_result.network_queries,
+            "bib_network_errors": bib_result.network_errors,
+        },
     )
     report.recompute_summary(document)
     return document, report

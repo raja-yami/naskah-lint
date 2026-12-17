@@ -2,8 +2,8 @@
 
 **Linter kualitas tulisan akademik & alat verifikasi referensi lokal (*local-first*, open-source) untuk mahasiswa Indonesia (dukungan Bahasa Indonesia & Inggris).**
 
-> **Status Proyek Saat Ini (`v0.1` — Tahap A / MVP Offline End-to-End):**
-> Pipeline audit **offline** sudah berjalan penuh untuk berkas **`.md`** dan **`.docx`**: ekstraksi struktur & sitasi dasar (APA, Harvard, IEEE), **Anti-AI Slop Linter** (frasa klise, transisi kaku, sinyal format, *burstiness*), **sinkronisasi sitasi** dua arah, serta laporan **Terminal (`Rich`)**, **HTML mandiri**, dan **JSON**. Fitur yang masih berupa stub/roadmap: verifikasi DOI/judul online (`verify-refs` / `--online` di Tahap B), parser `.pdf` & `.tex`, pencocokan kutipan/rumus & kemiripan lokal ke `./refs/` (`v0.2`), serta audit semantik (`v0.3`).
+> **Status Proyek Saat Ini (`v0.1` — Tahap A & Tahap B Selesai untuk `.md`/`.docx`):**
+> Pipeline audit **offline** maupun **verifikasi bibliografi online (`--online`)** sudah berjalan untuk berkas **`.md`** dan **`.docx`**: ekstraksi struktur & sitasi dasar (APA, Harvard, IEEE), **Anti-AI Slop Linter**, **sinkronisasi sitasi** dua arah, **verifikasi metadata daftar pustaka (`BibVerifier`)** ke Crossref & OpenAlex dengan **`LocalCache` SQLite** (`.naskah-lint/cache.sqlite3`), perintah `verify-refs --manuscript`, serta laporan **Terminal (`Rich`)**, **HTML mandiri**, dan **JSON**. Fitur yang masih berupa stub/roadmap: parser `.tex` & `.pdf`, pencocokan kutipan/rumus & kemiripan lokal ke `./refs/` (`v0.2`), serta audit semantik (`v0.3`).
 
 ---
 
@@ -106,7 +106,7 @@ Mengapa demikian? Karena ada tiga kemampuan teknis yang dibutuhkan agar AI aman 
 
 ## 5. Panduan Langkah demi Langkah (Step-by-Step)
 
-> **Catatan Status Saat Ini:** Perintah `naskah-lint check` (untuk `.md` dan `.docx`, mode offline), `naskah-lint init`, `--help`, dan `--version` sudah berjalan penuh. Perintah `verify-refs` serta flag `--online`, `--refs-dir`, dan `--semantic` saat ini masih berupa stub (menampilkan catatan jujur tanpa koneksi jaringan). Lihat [Roadmap](#8-roadmap-pengembangan--cara-berkontribusi).
+> **Catatan Status Saat Ini:** Perintah `naskah-lint check` (untuk `.md` dan `.docx`, termasuk `--online` dengan cache SQLite lokal), `naskah-lint verify-refs --manuscript <file>`, `naskah-lint init`, `--help`, dan `--version` sudah berjalan. Pencocokan isi PDF di `--refs-dir` (`v0.2`) serta flag `--semantic` (`v0.3`) masih berupa stub/roadmap. Lihat [Roadmap](#8-roadmap-pengembangan--cara-berkontribusi).
 
 ### Langkah 1: Persiapan & Instalasi
 
@@ -165,20 +165,20 @@ Anda dapat menambahkan `--lang id` atau `--lang en` untuk membatasi aturan ke sa
 naskah-lint check draf_anda.docx --profile skripsi --html laporan_audit.html --json laporan_audit.json
 ```
 
-### Langkah 4: Audit Penuh dengan Referensi Online & `./refs/` *(Tahap B & v0.2)*
+### Langkah 4: Audit dengan Verifikasi Referensi Online (`--online`) & `./refs/` *(Tahap B aktif; `./refs/` di v0.2)*
 
-*(Catatan: Flag `--online` akan aktif di **Tahap B**, sedangkan pencocokan ke `./refs/` aktif di **v0.2**.)*
+*(Catatan: Flag `--online` dan `verify-refs --manuscript` sudah aktif di **Tahap B** dengan cache SQLite lokal di `.naskah-lint/cache.sqlite3`, sedangkan pencocokan isi PDF di `./refs/` aktif di **v0.2**.)*
 
-Untuk audit lengkap dengan verifikasi metadata DOI/judul ke Crossref & OpenAlex, pengecekan kutipan/rumus terhadap `./refs/`, dan penyimpanan laporan HTML:
+Untuk audit lengkap beserta verifikasi metadata DOI/judul/tahun/penulis ke Crossref & OpenAlex dan penyimpanan laporan HTML:
 
 ```bash
-naskah-lint check draf_anda.docx --profile skripsi --refs-dir ./refs --online --html laporan_audit.html
+naskah-lint check draf_anda.docx --profile skripsi --online --html laporan_audit.html
 ```
 
-Untuk memeriksa daftar pustaka & indeks PDF di `./refs/` secara terpisah *(tersedia mulai Tahap B / v0.2)*:
+Untuk memeriksa daftar pustaka naskah secara terpisah (memakai cache lokal, atau tambahkan `--online` untuk kueri Crossref & OpenAlex):
 
 ```bash
-naskah-lint verify-refs --refs-dir ./refs --manuscript draf_anda.docx --online
+naskah-lint verify-refs --manuscript draf_anda.docx --online
 ```
 
 ### Langkah 5: (Opsional) Audit Rangkuman/Klaim Semantik Lokal dengan Ollama
@@ -253,9 +253,9 @@ naskah-lint check bab1_3_skripsi.docx --profile skripsi --html audit_skripsi.htm
   - Parser `MarkdownParser` (`markdown_parser.py`), `DocxParser` (*best-effort* via `python-docx`), dan `CitationExtractor` (heuristik APA, Harvard, IEEE) serta `assemble_document()`.
   - Analyzer offline: `SlopLinter` (frasa klise, transisi kaku, sinyal format, *burstiness*) dan `CitationSyncAnalyzer` (sitasi yatim dua arah, duplikat, ketidakcocokan gaya).
   - Reporter `TerminalReporter` (`Rich`), `HtmlReporter` (HTML mandiri satu file tanpa CDN), `JsonReporter`, orkestrator `pipeline.py`, dan CLI `naskah-lint check` (`--profile`, `--lang`, `--html`, `--json`, `--rules-dir`).
-- **v0.1 Tahap B — Verifikasi Bibliografi Online & Cache Lokal (`Berikutnya`)**
-  - Implementasi `BibVerifier` (cek DOI & judul ke Crossref & OpenAlex via `httpx`), `LocalCache` SQLite (`storage/cache.py`), dan perintah `verify-refs` / flag `--online`.
-  - Penambahan parser `.tex` (`LatexParser`).
+- **v0.1 Tahap B — Verifikasi Bibliografi Online & Cache Lokal (`Selesai untuk .md/.docx`)**
+  - Implementasi `BibVerifier` (`BIB-000`–`BIB-004`: cek DOI/judul/tahun/penulis ke Crossref & fallback OpenAlex via `httpx`), `LocalCache` SQLite (`storage/cache.py` dengan TTL), serta integrasi `verify-refs --manuscript` dan flag `--online` di `check`.
+  - Penambahan parser `.tex` (`LatexParser`) masih dilanjutkan sebelum penutupan penuh `.tex`/`.pdf`.
 - **v0.2 — Anti-Fiktif Lokal & Similarity (`Direncanakan`)**
   - Implementasi `PdfParser` berbasis `pypdf`/`pdfplumber` untuk indeks halaman `./refs/`.
   - Implementasi `SourceGroundingAnalyzer` (pencocokan kutipan langsung, angka, dan rumus terhadap PDF lokal) dan `LocalSimilarityAnalyzer` (BM25, TF-IDF, dan fuzzy *patchwriting pre-check*).
@@ -292,8 +292,8 @@ naskah-lint/
 │   ├── textutils.py          # Pemisah kalimat, penghitung kata, & statistik burstiness
 │   ├── models/               # Skema data Pydantic v2 (schemas.py)
 │   ├── parsers/              # Layer 1: Ekstraksi dokumen (.md, .docx, stub .pdf/.tex) & sitasi
-│   ├── analyzers/            # Layer 2: Linter, sinkronisasi sitasi, & stub verifikasi/similarity
-│   ├── storage/              # Layer 3: Cache SQLite lokal (stub untuk Tahap B)
+│   ├── analyzers/            # Layer 2: Linter, sinkronisasi sitasi, BibVerifier, & stub similarity/grounding
+│   ├── storage/              # Layer 3: Cache SQLite lokal (LocalCache dengan TTL)
 │   └── reporters/            # Layer 4: Output Terminal, HTML mandiri, dan JSON
 ├── tests/                    # Unit test & fixtures lokal
 ├── AGENTS.md                 # Aturan permanen repository & standar pengembangan

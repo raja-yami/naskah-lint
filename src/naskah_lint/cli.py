@@ -11,10 +11,11 @@ from rich.console import Console
 
 from naskah_lint import __version__
 from naskah_lint.config import list_profiles, resolve_rules_dir
-from naskah_lint.pipeline import UnsupportedFormatError, run_check
+from naskah_lint.pipeline import UnsupportedFormatError, run_check, run_verify_refs
 from naskah_lint.reporters.html_report import HtmlReporter
 from naskah_lint.reporters.json_report import JsonReporter
 from naskah_lint.reporters.terminal import TerminalReporter
+from naskah_lint.storage.cache import DEFAULT_CACHE_PATH
 
 app = typer.Typer(
     name="naskah-lint",
@@ -104,7 +105,12 @@ def check(
     online: bool = typer.Option(
         False,
         "--online",
-        help="[Belum aktif] Verifikasi DOI/judul ke Crossref & OpenAlex (Tahap B).",
+        help="Verifikasi DOI/judul ke Crossref & OpenAlex (dengan cache SQLite lokal).",
+    ),
+    cache_db: Path = typer.Option(
+        DEFAULT_CACHE_PATH,
+        "--cache-db",
+        help="Path file cache SQLite lokal.",
     ),
     semantic: bool = typer.Option(
         False,
@@ -112,7 +118,7 @@ def check(
         help="[Belum aktif] Audit klaim semantik via LLM lokal (v0.3).",
     ),
 ) -> None:
-    """Audit naskah: anti-AI slop dan sinkronisasi sitasi (offline)."""
+    """Audit naskah: anti-AI slop, sinkronisasi sitasi, dan verifikasi bibliografi."""
     if not manuscript.is_file():
         err_console.print(f"[red]Error:[/red] File naskah tidak ditemukan: {manuscript}")
         raise typer.Exit(code=1)
@@ -120,11 +126,6 @@ def check(
         err_console.print("[red]Error:[/red] --lang harus 'auto', 'id', atau 'en'.")
         raise typer.Exit(code=1)
 
-    if online:
-        err_console.print(
-            "[yellow]Peringatan:[/yellow] --online belum diimplementasikan (verifikasi "
-            "Crossref/OpenAlex dikerjakan di Tahap B). Flag diabaikan, tidak ada koneksi jaringan."
-        )
     if semantic:
         err_console.print(
             "[yellow]Peringatan:[/yellow] --semantic belum diimplementasikan (roadmap v0.3). "
@@ -137,7 +138,14 @@ def check(
         )
 
     try:
-        _document, report = run_check(manuscript, profile, rules_dir, lang)
+        _document, report = run_check(
+            manuscript,
+            profile,
+            rules_dir,
+            lang,
+            online=online,
+            cache_db=cache_db,
+        )
     except FileNotFoundError as exc:
         available = ", ".join(list_profiles(resolve_rules_dir(rules_dir))) or "-"
         err_console.print(f"[red]Error:[/red] {exc}\nProfil tersedia: {available}")
@@ -170,7 +178,7 @@ def verify_refs(
         Path("refs"),
         "--refs-dir",
         "-r",
-        help="Folder lokal berisi file PDF referensi asli.",
+        help="[Roadmap v0.2] Folder lokal berisi file PDF referensi asli.",
     ),
     manuscript: Path | None = typer.Option(
         None,
@@ -180,20 +188,42 @@ def verify_refs(
     ),
     online: bool = typer.Option(False, "--online", help="Cek DOI/judul ke Crossref & OpenAlex."),
     cache_db: Path = typer.Option(
-        Path(".naskah-lint/cache.sqlite3"),
+        DEFAULT_CACHE_PATH,
         "--cache-db",
         help="Path file cache SQLite lokal.",
     ),
 ) -> None:
-    """[Belum diimplementasikan] Verifikasi daftar pustaka dan PDF di ./refs/."""
-    err_console.print(
-        "[yellow]Perintah 'verify-refs' belum diimplementasikan.[/yellow]\n"
-        "  * Verifikasi DOI/judul via Crossref & OpenAlex + cache SQLite: Tahap B (v0.1).\n"
-        "  * Pencocokan kutipan, angka, dan rumus ke PDF di ./refs/: v0.2.\n"
-        "Untuk saat ini gunakan 'naskah-lint check <file>' untuk memeriksa gaya tulisan dan "
-        "sinkronisasi sitasi."
-    )
-    raise typer.Exit(code=NOT_IMPLEMENTED_EXIT)
+    """Verifikasi metadata daftar pustaka naskah (cache lokal & Crossref/OpenAlex)."""
+    if manuscript is None:
+        err_console.print(
+            "[yellow]Catatan:[/yellow] Pencocokan isi PDF di ./refs/ belum aktif (roadmap v0.2).\n"
+            "Untuk memverifikasi metadata daftar pustaka (DOI/judul/tahun/penulis) via cache "
+            "lokal dan Crossref/OpenAlex, sertakan opsi [bold]--manuscript <file>[/bold] "
+            "(dan tambahkan [bold]--online[/bold] bila ingin kueri jaringan)."
+        )
+        raise typer.Exit(code=NOT_IMPLEMENTED_EXIT)
+
+    if not manuscript.is_file():
+        err_console.print(f"[red]Error:[/red] File naskah tidak ditemukan: {manuscript}")
+        raise typer.Exit(code=1)
+
+    try:
+        _document, report = run_verify_refs(
+            manuscript,
+            online=online,
+            cache_db=cache_db,
+            refs_dir=refs_dir,
+        )
+    except UnsupportedFormatError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+    except NotImplementedError as exc:
+        err_console.print(
+            f"[yellow]Belum tersedia:[/yellow] {exc} Gunakan file .md atau .docx untuk saat ini."
+        )
+        raise typer.Exit(code=NOT_IMPLEMENTED_EXIT) from exc
+
+    TerminalReporter(console).render(report)
 
 
 @app.command()
