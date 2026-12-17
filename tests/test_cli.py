@@ -119,3 +119,31 @@ def test_init_creates_workspace(tmp_path: Path) -> None:
     result = runner.invoke(app, ["init", str(tmp_path)])
     assert result.exit_code == 0
     assert (tmp_path / "refs").is_dir() and (tmp_path / ".naskah-lint.yaml").is_file()
+
+
+def test_check_runs_v02a_draft_audit_without_stub_notes(tmp_path: Path) -> None:
+    corpus = Path(__file__).parent / "fixtures" / "corpus" / "kontrol_duplikasi.md"
+    js = tmp_path / "laporan.json"
+    html = tmp_path / "laporan.html"
+    result = runner.invoke(
+        app,
+        [
+            "check", str(corpus), "--profile", "skripsi", "--lang", "id",
+            "--json", str(js), "--html", str(html), "--cache-db", str(tmp_path / "c.sqlite3"),
+        ],
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert "SIM-001" in result.output and "GROUND-001" in result.output
+    assert "belum tersedia" not in result.output  # source_grounding/similarity profil = false
+    data = json.loads(js.read_text(encoding="utf-8"))
+    assert data["metrics"]["duplicate_pairs"] == 1
+    assert data["metrics"]["grounding_flagged"] == 1
+    assert {"source_grounding", "similarity"} <= set(data["summary"]["by_category"])
+    page = html.read_text(encoding="utf-8")
+    assert "SIM-001" in page and "GROUND-001" in page
+
+
+def test_refs_dir_help_points_to_v03() -> None:
+    result = runner.invoke(app, ["check", "--help"])
+    assert result.exit_code == 0
+    assert "v0.3" in result.output

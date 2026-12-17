@@ -22,9 +22,10 @@ def make_report(sample_md: Path, rules_dir: Path) -> AuditReport:
 
 def test_terminal_reporter_output(sample_md: Path, rules_dir: Path) -> None:
     buffer = io.StringIO()
-    TerminalReporter(Console(file=buffer, width=120, color_system=None)).render(
-        make_report(sample_md, rules_dir)
-    )
+    report = make_report(sample_md, rules_dir)
+    # Profil bawaan tidak lagi mengaktifkan pemeriksaan stub, jadi catatan ditambah manual.
+    report.notes.append("Pemeriksaan 'contoh' belum tersedia, dilewati.")
+    TerminalReporter(Console(file=buffer, width=120, color_system=None)).render(report)
     out = buffer.getvalue()
     assert "Total temuan" in out
     assert "CITE-001" in out and "ID-SLOP-001" in out

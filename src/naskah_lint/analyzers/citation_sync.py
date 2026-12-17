@@ -153,22 +153,34 @@ class CitationSyncAnalyzer:
                 )
             )
 
+        has_footnotes = bool(document.metadata.get("footnote_paragraphs"))
         for entry in keyed:
             assert entry.citation_key is not None
             if entry.citation_key not in cited_keys:
+                message = (
+                    "Entri daftar pustaka ini tidak ditemukan sebagai sitasi in-text formal "
+                    "(penulis-tahun atau nomor) di naskah."
+                )
+                if has_footnotes:
+                    message += (
+                        " Naskah ini memiliki catatan kaki/akhir yang isinya belum dibaca; "
+                        "sumber ini mungkin dikutip di sana."
+                    )
                 issues.append(
                     Issue(
                         rule_id="CITE-002",
                         category=IssueCategory.CITATION_SYNC,
-                        severity=Severity.WARNING,
-                        message="Entri daftar pustaka ini tidak pernah dikutip di teks.",
+                        severity=Severity.INFO if has_footnotes else Severity.WARNING,
+                        message=message,
                         location=entry.location,
                         excerpt=entry.raw_text[:160],
                         suggestion=(
-                            "Kutip di bagian yang relevan, atau hapus dari daftar pustaka bila "
-                            "tidak dipakai."
+                            "Kutip di bagian yang relevan dengan sitasi in-text formal, atau "
+                            "hapus dari daftar pustaka bila tidak dipakai. Abaikan bila sumber "
+                            "ini dikutip lewat catatan kaki atau sebutan yang tidak dikenali "
+                            "pemeriksa."
                         ),
-                        evidence={"key": entry.citation_key},
+                        evidence={"key": entry.citation_key, "footnotes_present": has_footnotes},
                     )
                 )
         return issues

@@ -16,8 +16,9 @@ class LocalSimilarityAnalyzer:
     def analyze(self, document: Document, threshold: float = 0.78) -> list[Issue]:
         """Detect potential patchwriting or verbatim copying relative to ./refs/ PDFs.
 
-        Status: Stub awal (v0.2).
+        Status: Stub (roadmap v0.3). Duplikasi internal antar paragraf naskah (SIM-001)
+        sudah aktif di `internal_similarity.py`.
         """
         raise NotImplementedError(
-            "LocalSimilarityAnalyzer.analyze belum diimplementasikan (roadmap v0.2)."
+            "LocalSimilarityAnalyzer.analyze belum diimplementasikan (roadmap v0.3)."
         )

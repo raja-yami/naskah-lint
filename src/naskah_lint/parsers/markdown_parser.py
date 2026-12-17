@@ -16,6 +16,8 @@ _LIST = re.compile(r"^(\s*)(?:[-*+\u2022]|\d+[.)])\s+(.*)$")
 _BULLET = re.compile(r"^\s*[-*+\u2022]\s+(.*)$")
 _QUOTE = re.compile(r"^\s{0,3}>\s?(.*)$")
 _FENCE = re.compile(r"^\s{0,3}(```|~~~)")
+_FOOTNOTE_DEF = re.compile(r"^\s{0,3}\[\^[^\]\s]+\]:")
+_FOOTNOTE_REF = re.compile(r"\[\^[^\]\s]+\]")
 
 
 def clean_inline(text: str) -> str:
@@ -33,8 +35,10 @@ class MarkdownParser(BaseParser):
     """Parses Markdown manuscripts into normalized Document objects.
 
     Dilewati dari analisis prosa: front matter YAML, blok kode, tabel, gambar, garis
-    pemisah. Persamaan `$$...$$` dicatat di `metadata["equations"]`. Blockquote ditandai
-    `is_quote`. Teks mentah asli tetap disimpan di `Document.raw_text`.
+    pemisah, dan definisi catatan kaki (`[^n]: ...`). Penanda `[^n]` dihapus dari teks
+    paragraf dan dicatat di `metadata["footnote_paragraphs"]`. Persamaan `$$...$$` dicatat
+    di `metadata["equations"]`. Blockquote ditandai `is_quote`. Teks mentah asli tetap
+    disimpan di `Document.raw_text`.
     """
 
     supported_format = DocumentFormat.MARKDOWN
@@ -60,11 +64,15 @@ class MarkdownParser(BaseParser):
         math_start = 0
         in_front = False
         in_bib = False
+        in_footnote_def = False
 
         def flush() -> None:
             nonlocal buf
             if buf:
-                blocks.append(Block(clean_inline(" ".join(buf)), buf_kind, 1, buf_start))
+                joined = " ".join(buf)
+                refs = len(_FOOTNOTE_REF.findall(joined))
+                text = clean_inline(_FOOTNOTE_REF.sub("", joined)) if refs else clean_inline(joined)
+                blocks.append(Block(text, buf_kind, 1, buf_start, footnote_refs=refs))
                 buf = []
 
         def start(kind: BlockKind, line_no: int) -> None:
@@ -109,6 +117,15 @@ class MarkdownParser(BaseParser):
             if not stripped:
                 flush()
                 continue
+
+            if _FOOTNOTE_DEF.match(line):
+                flush()
+                in_footnote_def = True
+                continue
+            if in_footnote_def:
+                if line[:1].isspace():
+                    continue  # lanjutan isi catatan kaki
+                in_footnote_def = False
 
             heading = _HEADING.match(line)
             if heading:

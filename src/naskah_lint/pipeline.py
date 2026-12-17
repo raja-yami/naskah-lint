@@ -8,8 +8,10 @@ from typing import Any
 from naskah_lint import __version__
 from naskah_lint.analyzers.bib_verifier import BibVerifier
 from naskah_lint.analyzers.citation_sync import CitationSyncAnalyzer
+from naskah_lint.analyzers.internal_grounding import InternalGroundingAnalyzer
+from naskah_lint.analyzers.internal_similarity import InternalDuplicationAnalyzer
 from naskah_lint.analyzers.slop_linter import SlopLinter
-from naskah_lint.config import load_profile, resolve_rules_dir
+from naskah_lint.config import load_grounding_patterns, load_profile, resolve_rules_dir
 from naskah_lint.models.schemas import AuditReport, Document, Issue
 from naskah_lint.parsers.base import BaseParser
 from naskah_lint.parsers.docx_parser import DocxParser
@@ -19,8 +21,8 @@ from naskah_lint.parsers.pdf_parser import PdfParser
 from naskah_lint.storage.cache import DEFAULT_CACHE_PATH, LocalCache
 
 STUB_CHECKS: dict[str, str] = {
-    "source_grounding": "pencocokan kutipan/angka/rumus ke ./refs/ (v0.2)",
-    "similarity": "kemiripan lokal terhadap ./refs/ (v0.2)",
+    "source_grounding": "pencocokan kutipan/angka/rumus ke ./refs/ (v0.3)",
+    "similarity": "kemiripan lokal terhadap ./refs/ (v0.3)",
     "claim_auditor": "audit klaim semantik (v0.3)",
 }
 
@@ -64,6 +66,22 @@ def run_check(
         metrics.update(linter.compute_metrics(document))
     if config.checks.get("citation_sync", True):
         issues.extend(CitationSyncAnalyzer().analyze(document))
+    if config.checks.get("grounding_internal", False) or config.checks.get(
+        "duplication_internal", False
+    ):
+        patterns = load_grounding_patterns(config, rules, language)
+        if config.checks.get("grounding_internal", False):
+            grounding = InternalGroundingAnalyzer(patterns)
+            grounding_issues = grounding.analyze(document, config)
+            issues.extend(grounding_issues)
+            notes.extend(grounding.last_notes)
+            metrics["grounding_flagged"] = len(grounding_issues)
+        if config.checks.get("duplication_internal", False):
+            duplication = InternalDuplicationAnalyzer(patterns)
+            duplication_issues = duplication.analyze(document, config)
+            issues.extend(duplication_issues)
+            notes.extend(duplication.last_notes)
+            metrics["duplicate_pairs"] = len(duplication_issues)
     if online or config.checks.get("bib_verifier", False):
         verifier = BibVerifier(cache=LocalCache(cache_db))
         bib_result = verifier.verify_with_result(document.bibliography_entries, online=online)
@@ -108,7 +126,7 @@ def run_verify_refs(
     notes = list(bib_result.notes)
     if refs_dir is not None and (refs_dir != Path("refs") or refs_dir.exists()):
         notes.append(
-            f"Catatan: pencocokan isi PDF di '{refs_dir}' belum aktif (roadmap v0.2); "
+            f"Catatan: pencocokan isi PDF di '{refs_dir}' belum aktif (roadmap v0.3); "
             "verifikasi saat ini memeriksa metadata daftar pustaka."
         )
     for warning in document.metadata.get("parse_warnings", []):

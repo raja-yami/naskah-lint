@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from naskah_lint.models.schemas import Severity
 
@@ -21,8 +21,26 @@ class ProfileConfig(BaseModel):
     description: str = ""
     languages: list[str] = Field(default_factory=lambda: ["id", "en"])
     enabled_rule_files: list[str] = Field(default_factory=list)
+    grounding_rule_files: list[str] = Field(default_factory=list)
+    grounding_exempt_sections: list[str] = Field(default_factory=list)
+    grounding_exempt_numeric_sections: list[str] = Field(default_factory=list)
+    duplication_exempt_sections: list[str] = Field(default_factory=list)
     thresholds: dict[str, Any] = Field(default_factory=dict)
     checks: dict[str, bool] = Field(default_factory=dict)
+
+    @field_validator(
+        "grounding_exempt_sections",
+        "grounding_exempt_numeric_sections",
+        "duplication_exempt_sections",
+    )
+    @classmethod
+    def _validate_section_patterns(cls, values: list[str]) -> list[str]:
+        for value in values:
+            try:
+                re.compile(value)
+            except re.error as exc:
+                raise ValueError(f"regex judul bagian tidak valid '{value}' ({exc})") from exc
+        return values
 
 
 class RuntimeConfig(BaseModel):
@@ -91,6 +109,64 @@ class RuleFile(BaseModel):
     rules: list[SlopRule] = Field(default_factory=list)
 
 
+GroundingKind = Literal[
+    "external_study",
+    "numeric_claim",
+    "self_reference",
+    "cross_reference",
+    "legal_reference",
+    "similarity_ignore",
+]
+_TRIGGER_KINDS = frozenset({"external_study", "numeric_claim"})
+
+
+class GroundingPattern(BaseModel):
+    """One regex entry of a rules/**/grounding_signals.yaml file.
+
+    `external_study` dan `numeric_claim` adalah pemicu GROUND-001. `self_reference`,
+    `cross_reference`, dan `legal_reference` membatalkan pemicu pada kalimat yang sama.
+    `similarity_ignore` membuang frasa baku sebelum SIM-001 membandingkan paragraf.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1)
+    kind: GroundingKind
+    pattern: str = Field(min_length=1)
+    description: str = ""
+    suggestion: str | None = None
+
+    @model_validator(mode="after")
+    def _check_pattern(self) -> GroundingPattern:
+        try:
+            re.compile(self.pattern)
+        except re.error as exc:
+            raise ValueError(f"{self.id}: regex tidak valid ({exc})") from exc
+        if self.kind in _TRIGGER_KINDS and not self.suggestion:
+            raise ValueError(f"{self.id}: pemicu '{self.kind}' wajib punya 'suggestion'")
+        return self
+
+
+class GroundingRuleFile(BaseModel):
+    """A whole grounding_signals YAML file (v0.2a, offline)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: str = "1.0"
+    language: str
+    description: str = ""
+    patterns: list[GroundingPattern] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check_unique_ids(self) -> GroundingRuleFile:
+        seen: set[str] = set()
+        for item in self.patterns:
+            if item.id in seen:
+                raise ValueError(f"id pola duplikat: {item.id}")
+            seen.add(item.id)
+        return self
+
+
 def _read_yaml_mapping(path: Path) -> dict[str, Any]:
     raw_data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     if not isinstance(raw_data, dict):
@@ -119,6 +195,39 @@ def load_rule_file(path: Path) -> RuleFile:
         return RuleFile.model_validate(_read_yaml_mapping(path))
     except ValueError as exc:
         raise ValueError(f"Aturan tidak valid di {path}: {exc}") from exc
+
+
+def load_grounding_file(path: Path) -> GroundingRuleFile:
+    """Load and validate one grounding_signals YAML file."""
+    if not path.exists():
+        raise FileNotFoundError(f"File aturan tidak ditemukan: {path}")
+    try:
+        return GroundingRuleFile.model_validate(_read_yaml_mapping(path))
+    except ValueError as exc:
+        raise ValueError(f"Aturan grounding tidak valid di {path}: {exc}") from exc
+
+
+def load_grounding_patterns(
+    profile: ProfileConfig,
+    rules_dir: Path,
+    language: str = "auto",
+) -> list[GroundingPattern]:
+    """Load patterns from the profile's grounding_rule_files, filtered by language if given.
+
+    ID pola harus unik di seluruh file yang dimuat.
+    """
+    patterns: list[GroundingPattern] = []
+    seen: dict[str, str] = {}
+    for relative in profile.grounding_rule_files:
+        rule_file = load_grounding_file(rules_dir / relative)
+        if language not in {"auto", ""} and rule_file.language != language:
+            continue
+        for item in rule_file.patterns:
+            if item.id in seen:
+                raise ValueError(f"id pola duplikat '{item.id}' di {relative} dan {seen[item.id]}")
+            seen[item.id] = relative
+            patterns.append(item)
+    return patterns
 
 
 def resolve_rules_dir(explicit: Path | None = None) -> Path:

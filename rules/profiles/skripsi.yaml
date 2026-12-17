@@ -1,9 +1,10 @@
 name: skripsi
 description: >
   Profil ketat untuk skripsi, tesis, dan tugas akhir. Menekankan konsistensi
-  sitasi in-text dan daftar pustaka, keabsahan DOI/metadata jurnal, pencocokan
-  kutipan/angka/rumus terhadap PDF referensi lokal di ./refs/, serta
-  pencegahan patchwriting dan frasa klise AI.
+  sitasi in-text dan daftar pustaka, keabsahan DOI/metadata jurnal, audit draf
+  mandiri (klaim tanpa sitasi dan duplikasi internal), serta pencegahan frasa
+  klise AI. Pencocokan kutipan/angka/rumus ke PDF di ./refs/ dan kemiripan
+  patchwriting terhadap PDF lokal baru tersedia di v0.3.
 
 languages:
   - id
@@ -15,16 +16,59 @@ enabled_rule_files:
   - id/formatting_signals.yaml
   - en/ai_slop_phrases.yaml
 
+# Pola klaim empiris (GROUND-001) dan frasa baku SIM-001. Dipisah dari enabled_rule_files.
+grounding_rule_files:
+  - id/grounding_signals.yaml
+  - en/grounding_signals.yaml
+
+# Regex judul bagian (tidak peka huruf besar/kecil). Paragraf di bagian ini tidak diperiksa
+# untuk GROUND-001 (data sendiri, ringkasan, dan metode memang tidak perlu sitasi).
+grounding_exempt_sections:
+  - '\babstrak\b'
+  - '\babstract\b'
+  - '\bkesimpulan\b'
+  - '\bsimpulan\b'
+  - '\bconclusions?\b'
+  - '\bmetode\b'
+  - '\bmetodologi\b'
+  - '\bmethods?\b'
+  - '\bhasil\b(?!\s+(?:dan|&)\s+pembahasan)'
+  - '\bresults?\b'
+
+# Bagian yang hanya dikecualikan dari pemicu angka (bukan dari pemicu studi eksternal).
+grounding_exempt_numeric_sections:
+  - '\bpembahasan\b'
+  - '\bdiscussion\b'
+
+# Pasangan paragraf SIM-001 dilewati bila salah satunya berada di bagian ini.
+duplication_exempt_sections:
+  - '\babstrak\b'
+  - '\babstract\b'
+  - '\bkesimpulan\b'
+  - '\bsimpulan\b'
+  - '\bconclusions?\b'
+
 thresholds:
   min_sentence_burstiness_std: 5.0
   max_rigid_transition_ratio: 0.20
+  # Dicadangkan untuk kemiripan terhadap ./refs/ (v0.3):
   local_similarity_warning: 0.72
   local_similarity_error: 0.85
+  # Audit draf mandiri (v0.2a):
+  grounding_min_words: 12
+  internal_max_issues: 25
+  internal_dup_ngram: 8
+  internal_dup_min_overlap: 0.5
+  internal_dup_warning: 0.8
+  internal_dup_min_shared_words: 24
+  internal_dup_min_sentence_words: 12
 
 checks:
   slop_linter: true
   citation_sync: true
   bib_verifier: true
-  source_grounding: true
-  similarity: true
+  grounding_internal: true
+  duplication_internal: true
+  source_grounding: false  # ./refs/ belum tersedia (v0.3)
+  similarity: false        # ./refs/ belum tersedia (v0.3)
   claim_auditor: false

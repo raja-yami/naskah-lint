@@ -1,0 +1,57 @@
+version: "1.0"
+language: en
+description: >
+  English counterparts of the id/grounding_signals.yaml patterns (GROUND-001 triggers,
+  exemptions, and SIM-001 ignore phrases). Heuristic, case-insensitive, per sentence.
+
+patterns:
+  - id: GRD-EN-STUDY-001
+    kind: external_study
+    pattern: '\b(?:studies|research|surveys?|reports?|evidence)(?:\s+\w+){0,3}?\s+(?:shows?|showed|demonstrate[sd]?|indicates?|indicated|found|finds?|reveals?|revealed|suggests?|suggested)\b'
+    description: Reference to studies that state a finding.
+    suggestion: Add a formal in-text citation for the study you refer to.
+  - id: GRD-EN-STUDY-002
+    kind: external_study
+    pattern: '\b(?:many|several|numerous|various|previous|recent|prior)\s+(?:studies|researchers|surveys|investigations)\b'
+    description: Generic reference to many studies without naming a source.
+    suggestion: Name and cite the studies or authors you mean.
+  - id: GRD-EN-STUDY-003
+    kind: external_study
+    pattern: '\baccording\s+to\s+(?:experts|surveys?|data|reports?|studies|statistics)\b'
+    description: Attribution to experts, data, or reports without a citation.
+    suggestion: Cite the source (author/organisation and year) in the same paragraph.
+  - id: GRD-EN-STUDY-004
+    kind: external_study
+    pattern: '\b(?:has|have)\s+been\s+(?:proven|shown|demonstrated)\b'
+    description: Claim that something has been proven.
+    suggestion: Cite the study that demonstrated it, or soften the claim.
+  - id: GRD-EN-NUM-001
+    kind: numeric_claim
+    pattern: '\d+(?:\.\d+)?\s*(?:%|percent\b)'
+    description: Percentage.
+    suggestion: If the figure comes from another source, cite it; if it is your own data, ignore this note.
+  - id: GRD-EN-NUM-002
+    kind: numeric_claim
+    pattern: '\b\d+(?:\.\d+)?\s+(?:thousand|million|billion|trillion)\b'
+    description: Large quantity.
+    suggestion: Cite the source of this figure.
+  - id: GRD-EN-SELF-001
+    kind: self_reference
+    pattern: '\b(?:this|our|the\s+present|the\s+current)\s+(?:study|research|experiment|analysis|paper)\b'
+    description: Refers to the author's own work.
+  - id: GRD-EN-SELF-002
+    kind: self_reference
+    pattern: '\b(?:we|i)\s+(?:found|measured|observed|obtained|collected)\b|\brespondents?\b|\bparticipants?\b|\bour\s+sample\b|\bn\s*=\s*\d+'
+    description: Reports own data collection.
+  - id: GRD-EN-XREF-001
+    kind: cross_reference
+    pattern: '\b(?:figure|fig\.|table|equation|eq\.|appendix|chapter|section)\s+\d+(?:[.\-]\d+)*\b'
+    description: Cross-reference to the manuscript itself.
+  - id: GRD-EN-SIMIGN-001
+    kind: similarity_ignore
+    pattern: '\bh(?:[0-9]+|o|a)\s*[:=]\s*[^.;\n]*'
+    description: Parallel hypothesis statements (H1:, H2:, H0:, Ha:).
+  - id: GRD-EN-SIMIGN-002
+    kind: similarity_ignore
+    pattern: '\bbased\s+on\s+the\s+(?:results|findings)\s+(?:above|of\s+this\s+(?:study|experiment))\b'
+    description: Boilerplate transition.

@@ -24,6 +24,7 @@ class Block:
     level: int = 1
     line: int | None = None
     page: int | None = None
+    footnote_refs: int = 0  # jumlah penanda catatan kaki/akhir di blok ini (hanya penanda)
 
 
 class BaseParser(ABC):
@@ -60,6 +61,7 @@ def assemble_document(
     equations: list[dict[str, Any]] = []
     heading_levels: dict[int, int] = {}
     paragraph_lines: dict[int, int] = {}
+    footnote_paragraphs: list[int] = []
     current: Section | None = None
     section_title: str | None = None
 
@@ -99,6 +101,8 @@ def assemble_document(
         paragraphs.append(paragraph)
         if block.line is not None:
             paragraph_lines[index] = block.line
+        if block.footnote_refs > 0:
+            footnote_paragraphs.append(index)
 
     source_lines = raw_text is not None
     if raw_text is None:
@@ -114,6 +118,12 @@ def assemble_document(
             "bibliography_heading_index": marker,
             "bibliography_paragraph_indices": sorted(bib_indices),
             "equations": equations,
+            "footnote_paragraphs": footnote_paragraphs,
+            # PDF: angka superskrip tidak bisa dibedakan dari angka biasa, jadi penanda
+            # catatan kaki tidak dapat dideteksi dan analisis klaim harus lebih konservatif.
+            "footnote_detection": (
+                "unavailable" if fmt in {DocumentFormat.PDF, DocumentFormat.UNKNOWN} else "reliable"
+            ),
         }
     )
 

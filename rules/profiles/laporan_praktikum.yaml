@@ -1,8 +1,11 @@
 name: laporan_praktikum
 description: >
   Profil ringan untuk laporan praktikum mingguan mahasiswa. Fokus pada
-  kejernihan langkah kerja, kewajaran bahasa, konsistensi angka hasil ukur,
-  dan kecocokan sitasi modul/referensi dasar.
+  kejernihan langkah kerja, kewajaran bahasa, dan kecocokan sitasi
+  modul/referensi dasar. Data pengamatan, prosedur, dan hasil ukur dianggap
+  milik penulis sehingga tidak diperiksa sebagai klaim tanpa sitasi, dan
+  prosedur yang berulang antar percobaan tidak dianggap duplikasi.
+  Pencocokan angka terhadap modul di ./refs/ baru tersedia di v0.3.
 
 languages:
   - id
@@ -13,16 +16,59 @@ enabled_rule_files:
   - id/formatting_signals.yaml
   - en/ai_slop_phrases.yaml
 
+grounding_rule_files:
+  - id/grounding_signals.yaml
+  - en/grounding_signals.yaml
+
+grounding_exempt_sections:
+  - '\babstrak\b'
+  - '\babstract\b'
+  - '\bkesimpulan\b'
+  - '\bsimpulan\b'
+  - '\bmetode\b'
+  - '\bprosedur\b'
+  - '\balat\s+(?:dan|&)\s+bahan\b'
+  - '\blangkah\s+kerja\b'
+  - '\bcara\s+kerja\b'
+  - '\bdata\s+pengamatan\b'
+  - '\bpengamatan\b'
+  - '\bhasil\b(?!\s+(?:dan|&)\s+pembahasan)'
+
+grounding_exempt_numeric_sections:
+  - '\bpembahasan\b'
+
+duplication_exempt_sections:
+  - '\babstrak\b'
+  - '\babstract\b'
+  - '\bkesimpulan\b'
+  - '\bsimpulan\b'
+  - '\bmetode\b'
+  - '\bprosedur\b'
+  - '\balat\s+(?:dan|&)\s+bahan\b'
+  - '\blangkah\s+kerja\b'
+  - '\bcara\s+kerja\b'
+
 thresholds:
   min_sentence_burstiness_std: 3.5
   max_rigid_transition_ratio: 0.35
+  # Dicadangkan untuk kemiripan terhadap ./refs/ (v0.3):
   local_similarity_warning: 0.82
   local_similarity_error: 0.90
+  # Audit draf mandiri (v0.2a):
+  grounding_min_words: 12
+  internal_max_issues: 25
+  internal_dup_ngram: 8
+  internal_dup_min_overlap: 0.5
+  internal_dup_warning: 0.8
+  internal_dup_min_shared_words: 24
+  internal_dup_min_sentence_words: 12
 
 checks:
   slop_linter: true
   citation_sync: true
   bib_verifier: false
-  source_grounding: true
-  similarity: true
+  grounding_internal: true
+  duplication_internal: true
+  source_grounding: false  # ./refs/ belum tersedia (v0.3)
+  similarity: false        # ./refs/ belum tersedia (v0.3)
   claim_auditor: false

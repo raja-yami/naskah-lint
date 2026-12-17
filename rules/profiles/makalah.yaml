@@ -2,7 +2,8 @@ name: makalah
 description: >
   Profil standar untuk makalah tugas kuliah, esai ilmiah, dan naskah artikel
   jurnal/prosiding. Mengaktifkan cek slop, sinkronisasi sitasi, verifikasi
-  DOI/judul, serta pemeriksaan kemiripan dan sumber lokal.
+  DOI/judul, serta audit draf mandiri (klaim tanpa sitasi dan duplikasi
+  internal). Pemeriksaan terhadap PDF di ./refs/ baru tersedia di v0.3.
 
 languages:
   - id
@@ -14,16 +15,53 @@ enabled_rule_files:
   - id/formatting_signals.yaml
   - en/ai_slop_phrases.yaml
 
+grounding_rule_files:
+  - id/grounding_signals.yaml
+  - en/grounding_signals.yaml
+
+grounding_exempt_sections:
+  - '\babstrak\b'
+  - '\babstract\b'
+  - '\bkesimpulan\b'
+  - '\bsimpulan\b'
+  - '\bpenutup\b'
+  - '\bconclusions?\b'
+
+grounding_exempt_numeric_sections:
+  - '\bpembahasan\b'
+  - '\bdiscussion\b'
+  - '\bhasil\b'
+  - '\bresults?\b'
+
+duplication_exempt_sections:
+  - '\babstrak\b'
+  - '\babstract\b'
+  - '\bkesimpulan\b'
+  - '\bsimpulan\b'
+  - '\bpenutup\b'
+  - '\bconclusions?\b'
+
 thresholds:
   min_sentence_burstiness_std: 4.5
   max_rigid_transition_ratio: 0.25
+  # Dicadangkan untuk kemiripan terhadap ./refs/ (v0.3):
   local_similarity_warning: 0.78
   local_similarity_error: 0.88
+  # Audit draf mandiri (v0.2a):
+  grounding_min_words: 12
+  internal_max_issues: 25
+  internal_dup_ngram: 8
+  internal_dup_min_overlap: 0.5
+  internal_dup_warning: 0.8
+  internal_dup_min_shared_words: 24
+  internal_dup_min_sentence_words: 12
 
 checks:
   slop_linter: true
   citation_sync: true
   bib_verifier: true
-  source_grounding: true
-  similarity: true
+  grounding_internal: true
+  duplication_internal: true
+  source_grounding: false  # ./refs/ belum tersedia (v0.3)
+  similarity: false        # ./refs/ belum tersedia (v0.3)
   claim_auditor: false

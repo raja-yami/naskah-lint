@@ -4,8 +4,8 @@ Aturan deteksi kualitas tulisan di `naskah-lint` disimpan dalam file YAML di fol
 
 ## Struktur Direktori Aturan
 
-- `rules/id/`: Aturan khusus Bahasa Indonesia (`ai_slop_phrases.yaml`, `rigid_transitions.yaml`, `formatting_signals.yaml`).
-- `rules/en/`: Aturan untuk abstrak atau naskah Bahasa Inggris (`ai_slop_phrases.yaml`).
+- `rules/id/`: Aturan khusus Bahasa Indonesia (`ai_slop_phrases.yaml`, `rigid_transitions.yaml`, `formatting_signals.yaml`) dan `grounding_signals.yaml` (audit draf mandiri).
+- `rules/en/`: Aturan untuk abstrak atau naskah Bahasa Inggris (`ai_slop_phrases.yaml`, `grounding_signals.yaml`).
 - `rules/profiles/`: Profil bawaan menurut jenis karya ilmiah (`laporan_praktikum.yaml`, `makalah.yaml`, `skripsi.yaml`).
 
 ## Skema Entri Aturan
@@ -24,6 +24,38 @@ Setiap entri dalam daftar `rules:` umumnya memiliki field berikut:
   exceptions:
     - "Kondisi pengecualian yang sah."
 ```
+
+## Aturan Audit Draf Mandiri (`grounding_signals.yaml`, v0.2a)
+
+File `rules/id/grounding_signals.yaml` dan `rules/en/grounding_signals.yaml` bukan aturan slop. File ini dimuat lewat `grounding_rule_files` di profil (bukan `enabled_rule_files`) dan memakai skema sendiri (`GroundingRuleFile`):
+
+```yaml
+version: "1.0"
+language: id            # id | en; --lang memfilter file berdasarkan nilai ini
+description: "..."
+patterns:
+  - id: GRD-ID-STUDY-001          # unik di seluruh file yang dimuat
+    kind: external_study          # lihat tabel di bawah
+    pattern: '\b(?:penelitian|studi)(?:\s+\w+){0,4}?\s+(?:menunjukkan|membuktikan)\b'
+    description: Rujukan ke studi yang menyatakan temuan.
+    suggestion: Tambahkan sitasi in-text formal pada studi yang dirujuk.   # wajib untuk pemicu
+```
+
+| `kind` | Fungsi | `suggestion` |
+| --- | --- | --- |
+| `external_study` | Pemicu `GROUND-001`: rujukan studi/klaim dari sumber lain. | Wajib |
+| `numeric_claim` | Pemicu `GROUND-001`: persentase, besaran besar, jumlah populasi. | Wajib |
+| `self_reference` | Pengecualian: data/penelitian milik penulis ("penelitian ini", "responden", "hasil pengujian"). | Tidak perlu |
+| `cross_reference` | Pengecualian: rujukan ke Gambar/Tabel/Bab/Persamaan di naskah sendiri. | Tidak perlu |
+| `legal_reference` | Pengecualian: Pasal, nomor undang-undang, nomor putusan. | Tidak perlu |
+| `similarity_ignore` | Frasa baku/hipotesis paralel yang dibuang sebelum `SIM-001` membandingkan paragraf. | Tidak perlu |
+
+Ketentuan:
+
+- `pattern` adalah regex Python, tidak peka huruf besar/kecil, dan dievaluasi per kalimat. Regex diuji saat dimuat; regex rusak, `kind` tak dikenal, kunci tak dikenal, `id` ganda, dan pemicu tanpa `suggestion` ditolak.
+- Gunakan tanda kutip tunggal untuk regex di YAML agar `\b` dan `\s` tidak ditafsirkan sebagai escape.
+- Pola `external_study`/`numeric_claim` sebaiknya spesifik. Pola yang terlalu longgar akan memperbanyak temuan palsu pada bagian hasil dan data sendiri.
+- Pengecualian bagian naskah diatur di profil, bukan di file pola: `grounding_exempt_sections`, `grounding_exempt_numeric_sections` (hanya pemicu angka), dan `duplication_exempt_sections`. Isinya regex judul bagian (tidak peka huruf besar/kecil) dan berlaku juga untuk subbab di bawahnya. Ambang ada di `thresholds` (lihat [architecture.md](architecture.md)).
 
 ## Prinsip Pembuatan Aturan
 

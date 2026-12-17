@@ -2,8 +2,12 @@
 
 **Linter kualitas tulisan akademik & alat verifikasi referensi lokal (*local-first*, open-source) untuk mahasiswa Indonesia (dukungan Bahasa Indonesia & Inggris).**
 
-> **Status Proyek Saat Ini (`v0.1` — Tahap A & Tahap B Selesai untuk `.md`/`.docx`):**
-> Pipeline audit **offline** maupun **verifikasi bibliografi online (`--online`)** sudah berjalan untuk berkas **`.md`** dan **`.docx`**: ekstraksi struktur & sitasi dasar (APA, Harvard, IEEE), **Anti-AI Slop Linter**, **sinkronisasi sitasi** dua arah, **verifikasi metadata daftar pustaka (`BibVerifier`)** ke Crossref & OpenAlex dengan **`LocalCache` SQLite** (`.naskah-lint/cache.sqlite3`), perintah `verify-refs --manuscript`, serta laporan **Terminal (`Rich`)**, **HTML mandiri**, dan **JSON**. Fitur yang masih berupa stub/roadmap: parser `.tex` & `.pdf`, pencocokan kutipan/rumus & kemiripan lokal ke `./refs/` (`v0.2`), serta audit semantik (`v0.3`).
+> **Status Proyek Saat Ini (`v0.2a` — Audit Draf Mandiri Aktif; paket masih berversi `0.1.x`):**
+> Pipeline audit **offline** maupun **verifikasi bibliografi online (`--online`)** sudah berjalan untuk berkas **`.md`**, **`.docx`**, dan **`.pdf`** berbasis teks: ekstraksi struktur & sitasi dasar (APA, Harvard, IEEE), **Anti-AI Slop Linter**, **sinkronisasi sitasi** dua arah, **verifikasi metadata daftar pustaka (`BibVerifier`)** ke Crossref & OpenAlex dengan **`LocalCache` SQLite** (`.naskah-lint/cache.sqlite3`), perintah `verify-refs --manuscript`, serta laporan **Terminal (`Rich`)**, **HTML mandiri**, dan **JSON**.
+>
+> **Baru di `v0.2a`: Audit Draf Mandiri.** Cukup satu file draf, **tanpa `./refs/` dan 100% offline**: `GROUND-001` menandai paragraf yang memuat klaim empiris atau rujukan studi tanpa sitasi in-text formal, dan `SIM-001` menandai paragraf yang hampir identik antar bagian. Keduanya berupa **petunjuk untuk ditinjau (bukan tuduhan)** dan umumnya berseverity `INFO`.
+>
+> Masih berupa stub/roadmap: parser `.tex`, OCR untuk PDF scan, `GROUND-002` dan abstract grounding online (`v0.2b`), pencocokan kutipan/rumus & kemiripan terhadap PDF di `./refs/` (`v0.3`), serta audit semantik (`v0.3`).
 
 ---
 
@@ -41,8 +45,8 @@ Banyak mahasiswa kini memakai AI saat menyusun laporan praktikum, tugas kuliah, 
 | --- | --- |
 | **Python 3.11 atau lebih baru** | Dapat dijalankan di Windows, macOS, maupun Linux. |
 | **Terminal / Command Line dasar** | PowerShell / Command Prompt (Windows) atau Terminal (macOS/Linux). |
-| **Folder referensi lokal (`./refs/`)** | Folder di komputer Anda berisi file PDF jurnal, prosiding, atau e-book asli yang benar-benar Anda rujuk. |
-| **File naskah** | Rancangan dukungan format: `.docx` (Word), `.pdf`, `.tex` (LaTeX), dan `.md` (Markdown). |
+| **File naskah** | Format yang didukung: `.docx` (Word), `.pdf` berbasis teks, dan `.md` (Markdown). `.tex` (LaTeX) masih roadmap. Satu file draf sudah cukup untuk audit v0.2a. |
+| **Folder referensi lokal (`./refs/`)** | **Tidak dibutuhkan untuk `v0.2a`.** Baru dipakai oleh pemeriksaan isi sumber dan kemiripan terhadap PDF asli (roadmap `v0.3`). Siapkan lebih awal bila Anda memang menyimpan PDF jurnal/e-book yang Anda rujuk. |
 
 Dependensi inti proyek (berlisensi permisif, bebas dependensi AGPL seperti PyMuPDF/`fitz`):
 `python-docx`, `pypdf`, `pdfplumber`, `typer`, `rich`, `pydantic`, `PyYAML`, `httpx`, `truststore`, `rapidfuzz`, `rank-bm25`, dan `scikit-learn`.
@@ -64,10 +68,11 @@ Agar ekspektasi tetap realistis dan jujur secara akademik, berikut batas kemampu
 | Aspek | Yang BISA Dilakukan (`naskah-lint`) | Yang TIDAK BISA Dilakukan (Disclaimer Keterbatasan) |
 | --- | --- | --- |
 | **Gaya Bahasa & Pola AI** | Mendeteksi frasa klise terjemahan AI, transisi kaku beruntun, sinyal format (*em dash* berlebih, daftar poin berlabel tebal), dan pola panjang kalimat seragam pada naskah Bahasa Indonesia & Inggris lewat aturan YAML di `rules/`. | **Tidak bisa menjamin skor 0% pada detektor AI komersial** (seperti Turnitin AI Writing atau GPTZero), karena detektor tersebut bersifat probabilistik dan sering memicu *false positive* pada tulisan formal manusia. |
-| **Sinkronisasi Sitasi** | Mengecek kesesuaian antara sitasi in-text dan daftar pustaka (mendeteksi sitasi menggantung tanpa daftar pustaka, atau daftar pustaka yang tidak pernah dikutip). | Tidak mengoreksi secara otomatis gaya selingkung khusus tiap prodi/kampus secara menyeluruh tanpa penyesuaian aturan. |
+| **Sinkronisasi Sitasi** | Mengecek kesesuaian antara **sitasi in-text formal** (penulis-tahun atau nomor) dan daftar pustaka: sitasi menggantung (`CITE-001`), entri daftar pustaka yang tidak ditemukan sebagai sitasi in-text formal (`CITE-002`), dan lainnya. `CITE-002` turun ke `INFO` bila naskah memiliki penanda catatan kaki. | Tidak mengoreksi secara otomatis gaya selingkung khusus tiap prodi/kampus. **Isi catatan kaki/akhir belum dibaca**, jadi sumber yang hanya dikutip di catatan kaki bisa tampak "tidak dikutip". |
+| **Audit Draf Mandiri (`v0.2a`, offline, tanpa `./refs/`)** | `GROUND-001`: menandai paragraf dengan klaim empiris/rujukan studi ("penelitian menunjukkan...", persentase, angka besar) tanpa sitasi in-text formal. `SIM-001`: menandai paragraf yang hampir identik antar bagian, satu temuan per pasangan paragraf. Data/hasil sendiri, rujukan silang (Tabel/Gambar), rujukan hukum (Pasal/Putusan), serta bagian yang dikecualikan profil (misalnya Abstrak, Kesimpulan, Metode, Prosedur) tidak ditandai. | **Heuristik, bukan bukti.** Hanya mengecek ada/tidaknya sitasi, bukan apakah sumbernya benar mendukung klaim. Paragraf yang punya satu sitasi dianggap tercakup. Pada PDF, penanda catatan kaki tidak terdeteksi sehingga temuan dibatasi `INFO`. Naskah tanpa sitasi yang terbaca hanya menghasilkan satu catatan tingkat dokumen. |
 | **Keabsahan Referensi Online** | Memverifikasi keaslian judul, penulis, tahun, dan DOI ke database akademik terbuka (**Crossref** & **OpenAlex**) dengan cache SQLite lokal. | Tidak bisa memverifikasi naskah lokal internal kampus, laporan kerja praktik tak terindeks, atau artikel yang tidak memiliki metadata terbuka. |
-| **Anti-Fiktif Isi Referensi** | Memverifikasi apakah kutipan langsung, angka statistik, dan rumus yang tertulis di draf benar-benar ditemukan di dalam file PDF referensi lokal di folder `./refs/`. | **Tidak bisa memverifikasi buku cetak fisik atau jurnal berbayar jika file PDF aslinya tidak Anda sediakan di `./refs/`.** |
-| **Kemiripan Teks (Plagiarisme)** | Mendeteksi kemiripan lokal (*patchwriting* / salin-tempel mentah) terhadap koleksi PDF referensi Anda sendiri di `./refs/` secara 100% lokal. | **Tidak bisa menggantikan pengecekan plagiarisme global** berbasis indeks miliaran halaman web dan repositori universitas seperti **Turnitin** atau **iThenticate**. |
+| **Anti-Fiktif Isi Referensi** *(roadmap `v0.3`, belum aktif)* | Rencana: memverifikasi apakah kutipan langsung, angka statistik, dan rumus yang tertulis di draf benar-benar ditemukan di dalam file PDF referensi lokal di folder `./refs/`. | **Tidak bisa memverifikasi buku cetak fisik atau jurnal berbayar jika file PDF aslinya tidak Anda sediakan di `./refs/`.** Saat ini `source_grounding` hanya stub. |
+| **Kemiripan Teks (Plagiarisme)** | **Aktif (`v0.2a`):** duplikasi internal antar paragraf dalam satu naskah (`SIM-001`). *Roadmap `v0.3`:* kemiripan lokal (*patchwriting* / salin-tempel mentah) terhadap koleksi PDF di `./refs/`. | **Tidak bisa menggantikan pengecekan plagiarisme global** berbasis indeks miliaran halaman web dan repositori universitas seperti **Turnitin** atau **iThenticate**. Kemiripan terhadap PDF di `./refs/` belum aktif. |
 | **Penilaian Ilmiah** | Memberi bukti objektif baris/paragraf bermasalah agar penulis melakukan peninjauan ulang. | **Tidak bisa menilai kedalaman orisinalitas ilmiah, kebaruan riset, atau validitas metodologi penelitian.** Keputusan akhir tetap pada penulis dan dosen pembimbing. |
 
 > Baca rincian lengkap keterbatasan teknis di [docs/limitations.md](docs/limitations.md).
@@ -106,7 +111,7 @@ Mengapa demikian? Karena ada tiga kemampuan teknis yang dibutuhkan agar AI aman 
 
 ## 5. Panduan Langkah demi Langkah (Step-by-Step)
 
-> **Catatan Status Saat Ini:** Perintah `naskah-lint check` (untuk `.md`, `.docx`, dan `.pdf` berbasis teks, termasuk `--online` dengan cache SQLite lokal), `naskah-lint verify-refs --manuscript <file>`, `naskah-lint init`, `--help`, dan `--version` sudah berjalan. Pencocokan isi PDF di `--refs-dir` (`v0.2`), parser `.tex`, OCR untuk PDF scan, serta flag `--semantic` (`v0.3`) masih berupa stub/roadmap. Lihat [Roadmap](#8-roadmap-pengembangan--cara-berkontribusi).
+> **Catatan Status Saat Ini:** Perintah `naskah-lint check` (untuk `.md`, `.docx`, dan `.pdf` berbasis teks, termasuk `--online` dengan cache SQLite lokal), `naskah-lint verify-refs --manuscript <file>`, `naskah-lint init`, `--help`, dan `--version` sudah berjalan. Audit draf mandiri (`GROUND-001`, `SIM-001`) sudah berjalan otomatis pada `check` sesuai profil. Pencocokan isi PDF di `--refs-dir` (`v0.3`), parser `.tex`, OCR untuk PDF scan, serta flag `--semantic` (`v0.3`) masih berupa stub/roadmap; `--refs-dir` saat ini diabaikan. Lihat [Roadmap](#8-roadmap-pengembangan--cara-berkontribusi).
 
 ### Langkah 1: Persiapan & Instalasi
 
@@ -151,9 +156,9 @@ Perintah tersebut menyiapkan folder `./refs/` dan file konfigurasi awal `.naskah
 2. Kumpulkan seluruh file PDF jurnal atau buku asli yang benar-benar Anda rujuk ke dalam folder `./refs/`.
 3. Pastikan folder draf dan `./refs/` tidak terunggah ke GitHub publik (sudah dilindungi oleh `.gitignore` bawaan repositori ini).
 
-### Langkah 3: Menjalankan Pemeriksaan Cepat (Offline — Aktif di v0.1 Tahap A)
+### Langkah 3: Menjalankan Pemeriksaan Cepat (Offline — Aktif di v0.1 dan v0.2a)
 
-Untuk pemeriksaan lokal (Anti-AI Slop + Sinkronisasi Sitasi tanpa koneksi internet) pada file `.md` atau `.docx`:
+Untuk pemeriksaan lokal tanpa koneksi internet dan tanpa folder `./refs/` (Anti-AI Slop, Sinkronisasi Sitasi, dan **Audit Draf Mandiri** `GROUND-001`/`SIM-001`) pada file `.md`, `.docx`, atau `.pdf` berbasis teks:
 
 ```bash
 naskah-lint check draf_anda.docx --profile skripsi --lang auto
@@ -165,9 +170,9 @@ Anda dapat menambahkan `--lang id` atau `--lang en` untuk membatasi aturan ke sa
 naskah-lint check draf_anda.docx --profile skripsi --html laporan_audit.html --json laporan_audit.json
 ```
 
-### Langkah 4: Audit dengan Verifikasi Referensi Online (`--online`) & `./refs/` *(Tahap B aktif; `./refs/` di v0.2)*
+### Langkah 4: Audit dengan Verifikasi Referensi Online (`--online`) & `./refs/` *(Tahap B aktif; `./refs/` di v0.3)*
 
-*(Catatan: Flag `--online` dan `verify-refs --manuscript` sudah aktif di **Tahap B** dengan cache SQLite lokal di `.naskah-lint/cache.sqlite3`, sedangkan pencocokan isi PDF di `./refs/` aktif di **v0.2**.)*
+*(Catatan: Flag `--online` dan `verify-refs --manuscript` sudah aktif di **Tahap B** dengan cache SQLite lokal di `.naskah-lint/cache.sqlite3`. `--online` hanya mengirim metadata daftar pustaka (DOI/judul/penulis/tahun), tidak pernah isi naskah. Pencocokan isi PDF di `./refs/` baru aktif di **v0.3**.)*
 
 Untuk audit lengkap beserta verifikasi metadata DOI/judul/tahun/penulis ke Crossref & OpenAlex dan penyimpanan laporan HTML:
 
@@ -194,6 +199,9 @@ naskah-lint check draf_anda.docx --profile skripsi --refs-dir ./refs --semantic
 1. Buka hasil laporan di terminal atau buka file `laporan_audit.html` di browser lokal Anda.
 2. Fokus terlebih dahulu pada temuan tingkat `critical` / `error` (misalnya sitasi yang tidak ada di daftar pustaka, DOI tidak valid, atau kutipan/rumus yang tidak cocok dengan PDF di `./refs/`).
 3. Untuk temuan `warning` / `info` dari *slop linter*, baca kembali kalimat yang ditandai dan perbaiki secara manual agar argumen lebih konkret, spesifik, dan sesuai suara tulisan Anda sendiri.
+   - **`GROUND-001`** artinya "paragraf ini memuat klaim/angka dari sumber lain tetapi tidak ada sitasi in-text formal di paragraf yang sama". Tambahkan sitasi bila klaim itu bukan milik Anda. **Abaikan bila itu data penelitian Anda sendiri.** Jika muncul satu catatan tingkat dokumen, artinya belum ada sitasi yang terbaca di naskah (belum ada sitasi, atau gaya sitasinya belum dikenali), dan itu **bukan tanda bahwa naskah aman**.
+   - **`SIM-001`** artinya "paragraf ini hampir sama dengan paragraf lain". Gabungkan atau hapus salah satunya, kecuali pengulangan itu disengaja.
+   - Batas jumlah temuan dan ambang dapat diatur lewat `thresholds` di profil (`internal_max_issues`, `internal_dup_min_overlap`, dst.).
 4. Jika memakai AI agent dengan akses folder (seperti Google Antigravity, Kiro, atau Claude Code), minta AI membuka file PDF terkait di `./refs/` beserta nomor halamannya sebelum merevisi klaim atau rumus.
 
 ---
@@ -221,10 +229,10 @@ naskah-lint check draf_anda.docx --profile skripsi --refs-dir ./refs --semantic
 
 | Jenis Dokumen | Profil CLI (`--profile`) | Fokus Pemeriksaan yang Disarankan |
 | --- | --- | --- |
-| **Laporan Praktikum** | `laporan_praktikum` | Kewajaran bahasa (tidak terjemahan kaku), konsistensi angka hasil pengamatan/pengukuran terhadap modul atau referensi di `./refs/`, serta kecocokan sitasi dasar. |
-| **Tugas Kuliah / Esai** | `makalah` | Deteksi frasa klise AI dan transisi mekanis yang berulang, kejelasan argumen per paragraf, sinkronisasi sitasi, dan pengecekan *patchwriting* terhadap bacaan wajib. |
-| **Makalah (Seminar / Jurnal)** | `makalah` | Seluruh cek `slop_linter`, `citation_sync`, `bib_verifier` (`--online` untuk validasi DOI), `source_grounding`, serta `similarity` lokal terhadap PDF rujukan. |
-| **Skripsi / Tugas Akhir** | `skripsi` | Profil paling ketat: ambang variasi kalimat (*burstiness*) lebih tinggi, rasio transisi kaku lebih ketat, verifikasi DOI/judul seluruh pustaka, pencocokan kutipan/rumus ke `./refs/`, dan audit *patchwriting* per bab. |
+| **Laporan Praktikum** | `laporan_praktikum` | Kewajaran bahasa (tidak terjemahan kaku) dan kecocokan sitasi dasar. Data pengamatan, prosedur, dan hasil ukur dianggap milik penulis (tidak ditandai `GROUND-001`), dan prosedur yang berulang antar percobaan tidak dianggap duplikasi (`SIM-001`). Pencocokan angka terhadap modul di `./refs/` baru di `v0.3`. |
+| **Tugas Kuliah / Esai** | `makalah` | Deteksi frasa klise AI dan transisi mekanis yang berulang, sinkronisasi sitasi, klaim tanpa sitasi (`GROUND-001`), dan duplikasi internal (`SIM-001`). Pengecekan *patchwriting* terhadap bacaan wajib di `./refs/` baru di `v0.3`. |
+| **Makalah (Seminar / Jurnal)** | `makalah` | `slop_linter`, `citation_sync`, `bib_verifier` (`--online` untuk validasi DOI), serta audit draf mandiri. `source_grounding` dan `similarity` terhadap PDF rujukan menyusul di `v0.3`. |
+| **Skripsi / Tugas Akhir** | `skripsi` | Profil paling ketat: ambang variasi kalimat (*burstiness*) lebih tinggi, rasio transisi kaku lebih ketat, verifikasi DOI/judul seluruh pustaka, dan audit draf mandiri. Pencocokan kutipan/rumus ke `./refs/` dan audit *patchwriting* terhadap PDF di `v0.3`. |
 
 Contoh perintah per profil:
 
@@ -257,10 +265,16 @@ naskah-lint check bab1_3_skripsi.docx --profile skripsi --html audit_skripsi.htm
   - Implementasi `BibVerifier` (`BIB-000`–`BIB-004`: cek DOI/judul/tahun/penulis ke Crossref & fallback OpenAlex via `httpx`), `LocalCache` SQLite (`storage/cache.py` dengan TTL), serta integrasi `verify-refs --manuscript` dan flag `--online` di `check`.
   - Implementasi `PdfParser` (`pdfplumber`, non-AGPL): ekstraksi per halaman, urutan baca 2-kolom (*best-effort*), pembersihan *running header/footer*, rekonstruksi paragraf + *de-hyphenation*, deteksi heading dasar, dan peringatan aman untuk PDF scan/tanpa layer teks (OCR belum didukung).
   - Penambahan parser `.tex` (`LatexParser`) masih dilanjutkan sebelum penutupan penuh `.tex`.
-- **v0.2 — Anti-Fiktif Lokal & Similarity (`Direncanakan`)**
-  - Indeks halaman `./refs/*.pdf` dan pencocokan referensi lokal.
-  - Implementasi `SourceGroundingAnalyzer` (pencocokan kutipan langsung, angka, dan rumus terhadap PDF lokal) dan `LocalSimilarityAnalyzer` (BM25, TF-IDF, dan fuzzy *patchwriting pre-check*).
-- **v0.3 — Semantic Audit & Local Web UI (`Direncanakan`)**
+- **v0.2a — Audit Draf Mandiri, offline, tanpa `./refs/` (`Aktif`)**
+  - `InternalGroundingAnalyzer` (`GROUND-001`): klaim empiris/rujukan studi tanpa sitasi in-text formal. Pola dimuat dari `rules/{id,en}/grounding_signals.yaml` lewat `grounding_rule_files` di profil. Severity `INFO` (`WARNING` hanya bila sinyal studi dan angka muncul bersamaan, bukan PDF), dengan pengecualian data sendiri, rujukan silang, rujukan hukum, dan bagian yang dikecualikan profil. Tanpa sitasi terbaca: satu catatan netral tingkat dokumen.
+  - `InternalDuplicationAnalyzer` (`SIM-001`): paragraf hampir identik antar bagian (n-gram 8 kata + `rapidfuzz`), satu temuan per pasangan paragraf, minimal 24 kata cocok, pola hipotesis paralel (`H1:`, `Ho:`, ...) dan frasa baku dibuang, Abstrak/Kesimpulan dan Prosedur (profil `laporan_praktikum`) dikecualikan.
+  - Penanda catatan kaki/akhir (`.docx` `w:footnoteReference`/`w:endnoteReference`, Markdown `[^n]`) dideteksi (isi catatan kaki belum dibaca). Redaksi `CITE-002` kini eksplisit menyebut "sitasi in-text formal" dan turun ke `INFO` bila naskah memiliki penanda catatan kaki.
+  - Flag profil baru `checks.grounding_internal` dan `checks.duplication_internal`. Flag `source_grounding` dan `similarity` di profil kini `false` karena menunjuk ke `./refs/` (`v0.3`). Tidak ada flag CLI baru dan tidak ada akses jaringan.
+- **v0.2b — Abstract Grounding Online (`Direncanakan`, opt-in `--online`)**
+  - Mengambil `abstract_inverted_index`, `oa_url`, dan `topics` dari OpenAlex (kueri hanya berisi metadata daftar pustaka, tidak pernah teks naskah), disimpan di `LocalCache` dengan `schema_meta` dan migrasi sederhana (belum memakai FTS5).
+  - `GROUND-002` (relevansi sitasi terhadap judul/abstrak/`topics`) dengan *language guardrail*: tidak memberi sinyal "tidak relevan" hanya karena beda bahasa. Severity `INFO`, kecuali kontradiksi angka/entitas eksplisit (`WARNING`). Teks abstrak tidak ditaruh di laporan JSON/HTML.
+- **v0.3 — `./refs/` Full-Text, Semantic Audit & Local Web UI (`Direncanakan`)**
+  - Indeks PDF `./refs/*.pdf` (SQLite FTS5, dengan *fallback* bila FTS5 tidak tersedia), `SourceGroundingAnalyzer` (kutipan langsung, angka, rumus) dan `LocalSimilarityAnalyzer` (BM25/TF-IDF/fuzzy *patchwriting pre-check*), serta opsi unduh PDF Open Access legal dengan persetujuan eksplisit.
   - Implementasi `ClaimAuditor` (audit rangkuman/parafrase terhadap potongan PDF `./refs/` memakai Ollama lokal atau API BYOK opsional).
   - Antarmuka web lokal opsional (`[ui]`) untuk peninjauan interaktif.
 
@@ -285,18 +299,18 @@ Detail arsitektur 4-layer dapat dilihat di [docs/architecture.md](docs/architect
 naskah-lint/
 ├── .github/                  # Template issue & workflow CI
 ├── docs/                     # Dokumentasi arsitektur, aturan YAML, & keterbatasan
-├── rules/                    # Aturan YAML (id/, en/) dan profil (profiles/)
+├── rules/                    # Aturan YAML (id/, en/ termasuk grounding_signals.yaml) dan profil (profiles/)
 ├── src/naskah_lint/
 │   ├── cli.py                # Antarmuka CLI Typer
-│   ├── config.py             # Loader profil & validator aturan YAML
+│   ├── config.py             # Loader profil & validator aturan YAML (slop & grounding_signals)
 │   ├── pipeline.py           # Orkestrator alur offline parser -> analyzer -> reporter
 │   ├── textutils.py          # Pemisah kalimat, penghitung kata, & statistik burstiness
 │   ├── models/               # Skema data Pydantic v2 (schemas.py)
 │   ├── parsers/              # Layer 1: Ekstraksi dokumen (.md, .docx, .pdf, stub .tex) & sitasi
-│   ├── analyzers/            # Layer 2: Linter, sinkronisasi sitasi, BibVerifier, & stub similarity/grounding
+│   ├── analyzers/            # Layer 2: Linter, sinkronisasi sitasi, BibVerifier, audit draf mandiri (internal_grounding/internal_similarity), & stub source_grounding/similarity/claim_auditor (v0.3)
 │   ├── storage/              # Layer 3: Cache SQLite lokal (LocalCache dengan TTL)
 │   └── reporters/            # Layer 4: Output Terminal, HTML mandiri, dan JSON
-├── tests/                    # Unit test & fixtures lokal
+├── tests/                    # Unit test & fixtures lokal (fixtures/corpus/: korpus mini berlabel untuk uji false positive)
 ├── AGENTS.md                 # Aturan permanen repository & standar pengembangan
 ├── CONTRIBUTING.md           # Panduan kontribusi komunitas
 ├── LICENSE                   # MIT License

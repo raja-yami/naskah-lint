@@ -1,0 +1,112 @@
+version: "1.0"
+language: id
+description: >
+  Sinyal klaim empiris/rujukan studi (GROUND-001) beserta pengecualiannya, dan frasa baku
+  yang diabaikan saat membandingkan duplikasi internal (SIM-001). Seluruh pola bersifat
+  heuristik, tidak peka huruf besar/kecil, dan dievaluasi per kalimat. Bukan aturan slop:
+  file ini dimuat lewat `grounding_rule_files` di profil, bukan `enabled_rule_files`.
+
+patterns:
+  # ---- Pemicu: rujukan studi eksternal -------------------------------------------------
+  - id: GRD-ID-STUDY-001
+    kind: external_study
+    pattern: '\b(?:penelitian|studi|survei|survey|riset|kajian|laporan)(?:\s+\w+){0,4}?\s+(?:menunjukkan|membuktikan|menemukan|melaporkan|mengungkapkan|menyimpulkan|menyatakan)\b'
+    description: Rujukan ke studi/penelitian yang menyatakan temuan.
+    suggestion: Tambahkan sitasi in-text formal (penulis-tahun atau nomor) pada studi yang dirujuk.
+  - id: GRD-ID-STUDY-002
+    kind: external_study
+    pattern: '\b(?:berbagai|banyak|sejumlah|beberapa|sebagian\s+besar)\s+(?:penelitian|studi|survei|riset|kajian|literatur|ahli|pakar)\b'
+    description: Rujukan umum ke banyak studi atau ahli tanpa menyebut sumber.
+    suggestion: Sebutkan dan kutip studi atau ahli yang dimaksud.
+  - id: GRD-ID-STUDY-003
+    kind: external_study
+    pattern: '\bmenurut\s+(?:para\s+)?(?:ahli|pakar|survei|data|laporan|badan|lembaga)\b'
+    description: Atribusi klaim ke ahli, survei, data, atau lembaga tanpa sitasi.
+    suggestion: Cantumkan sumber (penulis/lembaga dan tahun) di kalimat atau paragraf yang sama.
+  - id: GRD-ID-STUDY-004
+    kind: external_study
+    pattern: '\btelah\s+(?:terbukti|dibuktikan)\b|\b(?:secara\s+)?(?:ilmiah|empiris)\s+(?:telah\s+)?(?:terbukti|dibuktikan)\b'
+    description: Klaim bahwa sesuatu sudah terbukti secara ilmiah.
+    suggestion: Kutip penelitian yang membuktikannya, atau lunakkan klaimnya.
+  - id: GRD-ID-STUDY-005
+    kind: external_study
+    pattern: '\bberdasarkan\s+(?:data|laporan|survei|statistik)\s+(?:dari|yang\s+dirilis|yang\s+diterbitkan)\b'
+    description: Atribusi ke data/laporan pihak lain.
+    suggestion: Cantumkan sumber data tersebut sebagai sitasi formal.
+
+  # ---- Pemicu: angka klaim --------------------------------------------------------------
+  - id: GRD-ID-NUM-001
+    kind: numeric_claim
+    pattern: '\d+(?:[.,]\d+)?\s*(?:%|persen\b)'
+    description: Persentase.
+    suggestion: Jika angka ini berasal dari sumber lain, kutip sumbernya; jika data Anda sendiri, abaikan.
+  - id: GRD-ID-NUM-002
+    kind: numeric_claim
+    pattern: '\b\d+(?:[.,]\d+)?\s+(?:ribu|juta|miliar|triliun)\b'
+    description: Besaran besar (ribu/juta/miliar/triliun).
+    suggestion: Kutip sumber angka tersebut.
+  - id: GRD-ID-NUM-003
+    kind: numeric_claim
+    pattern: '\b(?:sebanyak|sekitar|lebih\s+dari|hampir)\s+\d[\d.,]*\s+(?:orang|jiwa|kasus|penduduk|siswa|mahasiswa|pengguna|perusahaan)\b'
+    description: Jumlah populasi/kasus.
+    suggestion: Kutip sumber jumlah tersebut (misalnya publikasi BPS atau laporan resmi).
+
+  # ---- Pengecualian: rujukan diri (data/penelitian sendiri) -----------------------------
+  - id: GRD-ID-SELF-001
+    kind: self_reference
+    pattern: '\b(?:penelitian|studi|riset|kajian|percobaan|praktikum|eksperimen)\s+(?:ini|kami|penulis|yang\s+dilakukan)\b'
+    description: Merujuk pada penelitian penulis sendiri.
+  - id: GRD-ID-SELF-002
+    kind: self_reference
+    pattern: '\b(?:hasil|data)\s+(?:pengujian|pengukuran|percobaan|pengamatan|praktikum|eksperimen|perhitungan|kuesioner|angket|wawancara|observasi|analisis\s+data)\b'
+    description: Merujuk pada hasil/data milik penulis.
+  - id: GRD-ID-SELF-003
+    kind: self_reference
+    pattern: '\b(?:responden|sampel|partisipan|informan|narasumber)\b|\bn\s*=\s*\d+'
+    description: Istilah khas pengumpulan data sendiri.
+  - id: GRD-ID-SELF-004
+    kind: self_reference
+    pattern: '\b(?:kami|penulis|peneliti)\s+(?:menemukan|memperoleh|mendapatkan|mengukur|mengamati)\b|\b(?:diperoleh|didapatkan|terukur)\b'
+    description: Kalimat pelaporan hasil sendiri.
+
+  # ---- Pengecualian: rujukan silang internal ---------------------------------------------
+  - id: GRD-ID-XREF-001
+    kind: cross_reference
+    pattern: '\b(?:gambar|tabel|grafik|diagram|persamaan|lampiran|bab|subbab|gbr\.?|tab\.?)\s+\d+(?:[.\-]\d+)*\b'
+    description: Rujukan ke gambar, tabel, bab, atau persamaan di naskah sendiri.
+
+  # ---- Pengecualian: rujukan hukum --------------------------------------------------------
+  - id: GRD-ID-LEGAL-001
+    kind: legal_reference
+    pattern: '\bpasal\s+\d+'
+    description: Rujukan ke pasal peraturan.
+  - id: GRD-ID-LEGAL-002
+    kind: legal_reference
+    pattern: '\b(?:undang-undang|uu|perppu|perpres|permen|kuhp|kuhap)\b.{0,40}?\b(?:no\.?|nomor)\s*\d+'
+    description: Rujukan ke nomor peraturan perundang-undangan.
+  - id: GRD-ID-LEGAL-003
+    kind: legal_reference
+    pattern: '\bputusan\b.{0,80}?\b(?:no\.?|nomor)\s*\d+'
+    description: Rujukan ke nomor putusan pengadilan.
+
+  # ---- Frasa baku yang diabaikan oleh SIM-001 --------------------------------------------
+  - id: GRD-ID-SIMIGN-001
+    kind: similarity_ignore
+    pattern: '\bh(?:[0-9]+|o|a)\s*[:=]\s*[^.;\n]*'
+    description: Pernyataan hipotesis paralel (H1:, H2:, Ho:, Ha:).
+  - id: GRD-ID-SIMIGN-002
+    kind: similarity_ignore
+    pattern: '\bhipotesis\s+(?:nol|alternatif|penelitian|pertama|kedua|ketiga|keempat)\b[^.]*'
+    description: Rumusan hipotesis berulang.
+  - id: GRD-ID-SIMIGN-003
+    kind: similarity_ignore
+    pattern: '\brumusan\s+masalah\s+(?:pertama|kedua|ketiga|keempat)\b[^.]*'
+    description: Rumusan masalah berulang.
+  - id: GRD-ID-SIMIGN-004
+    kind: similarity_ignore
+    pattern: '\bberdasarkan\s+hasil\s+(?:pengujian|penelitian|pengukuran|percobaan)\s+(?:di\s+atas|tersebut|yang\s+telah\s+dilakukan)\b'
+    description: Pembuka baku antar-bagian.
+  - id: GRD-ID-SIMIGN-005
+    kind: similarity_ignore
+    pattern: '\bdapat\s+disimpulkan\s+bahwa\b'
+    description: Penutup baku.

@@ -12,6 +12,8 @@ from naskah_lint.models.schemas import Document, DocumentFormat
 from naskah_lint.parsers.base import BaseParser, Block, assemble_document
 
 _MATH_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+_WORD_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_FOOTNOTE_TAGS = (f"{{{_WORD_NS}}}footnoteReference", f"{{{_WORD_NS}}}endnoteReference")
 _HEADING_STYLE = re.compile(r"^(?:heading|judul)\s*(\d+)$", re.IGNORECASE)
 _QUOTE_STYLES = ("quote", "block text", "blockquote", "kutipan")
 
@@ -21,8 +23,10 @@ class DocxParser(BaseParser):
 
     Best-effort: heading ditentukan dari nama style (`Heading N`/`Judul N`/`Title`),
     kutipan blok dari style `Quote`/`Block Text`/`Kutipan`, dan persamaan dari elemen
-    OMML (`m:oMath`) dicatat di `metadata["equations"]`. Tabel, kotak teks, catatan kaki,
-    dan header/footer dilewati (dicatat di `metadata["parse_warnings"]`). Nomor halaman
+    OMML (`m:oMath`) dicatat di `metadata["equations"]`. Tabel, kotak teks, dan header/footer
+    dilewati (dicatat di `metadata["parse_warnings"]`). Penanda catatan kaki/akhir
+    (`w:footnoteReference`/`w:endnoteReference`) dideteksi per paragraf dan dicatat di
+    `metadata["footnote_paragraphs"]`; ISI catatan kaki tidak dibaca (v0.2a). Nomor halaman
     tidak tersedia dari file .docx, sehingga lokasi memakai nomor paragraf.
     """
 
@@ -49,6 +53,12 @@ class DocxParser(BaseParser):
 
         if docx_file.tables:
             warnings.append(f"{len(docx_file.tables)} tabel dilewati (belum didukung).")
+        footnote_total = sum(block.footnote_refs for block in blocks)
+        if footnote_total:
+            warnings.append(
+                f"{footnote_total} penanda catatan kaki/akhir terdeteksi; isi catatan kaki "
+                "belum dibaca (hanya penandanya yang dipakai untuk menahan peringatan klaim)."
+            )
 
         title: str | None = None
         try:
@@ -76,15 +86,16 @@ class DocxParser(BaseParser):
         lowered = style.lower()
 
         if text:
+            refs = sum(1 for node in paragraph._p.iter(*_FOOTNOTE_TAGS))
             heading = _HEADING_STYLE.match(style)
             if heading:
                 out.append(Block(text, "heading", int(heading.group(1))))
             elif lowered == "title":
                 out.append(Block(text, "heading", 1))
             elif any(marker in lowered for marker in _QUOTE_STYLES):
-                out.append(Block(text, "quote"))
+                out.append(Block(text, "quote", footnote_refs=refs))
             else:
-                out.append(Block(text, "paragraph"))
+                out.append(Block(text, "paragraph", footnote_refs=refs))
 
         for math in paragraph._p.iter(f"{{{_MATH_NS}}}oMath"):
             equation = "".join(node.text or "" for node in math.iter(f"{{{_MATH_NS}}}t"))

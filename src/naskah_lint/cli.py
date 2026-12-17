@@ -100,7 +100,7 @@ def check(
         Path("refs"),
         "--refs-dir",
         "-r",
-        help="[Belum aktif] Folder PDF referensi lokal. Dipakai mulai v0.2.",
+        help="[Belum aktif] Folder PDF referensi lokal. Dipakai mulai v0.3.",
     ),
     online: bool = typer.Option(
         False,
@@ -118,7 +118,7 @@ def check(
         help="[Belum aktif] Audit klaim semantik via LLM lokal (v0.3).",
     ),
 ) -> None:
-    """Audit naskah: anti-AI slop, sinkronisasi sitasi, dan verifikasi bibliografi."""
+    """Audit naskah: anti-AI slop, sinkronisasi sitasi, audit draf mandiri, dan bibliografi."""
     if not manuscript.is_file():
         err_console.print(f"[red]Error:[/red] File naskah tidak ditemukan: {manuscript}")
         raise typer.Exit(code=1)
@@ -179,7 +179,7 @@ def verify_refs(
         Path("refs"),
         "--refs-dir",
         "-r",
-        help="[Roadmap v0.2] Folder lokal berisi file PDF referensi asli.",
+        help="[Roadmap v0.3] Folder lokal berisi file PDF referensi asli.",
     ),
     manuscript: Path | None = typer.Option(
         None,
@@ -197,7 +197,7 @@ def verify_refs(
     """Verifikasi metadata daftar pustaka naskah (cache lokal & Crossref/OpenAlex)."""
     if manuscript is None:
         err_console.print(
-            "[yellow]Catatan:[/yellow] Pencocokan isi PDF di ./refs/ belum aktif (roadmap v0.2).\n"
+            "[yellow]Catatan:[/yellow] Pencocokan isi PDF di ./refs/ belum aktif (roadmap v0.3).\n"
             "Untuk memverifikasi metadata daftar pustaka (DOI/judul/tahun/penulis) via cache "
             "lokal dan Crossref/OpenAlex, sertakan opsi [bold]--manuscript <file>[/bold] "
             "(dan tambahkan [bold]--online[/bold] bila ingin kueri jaringan)."

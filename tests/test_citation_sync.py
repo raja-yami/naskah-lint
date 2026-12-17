@@ -89,3 +89,28 @@ def test_no_citations_no_issues_for_empty_document() -> None:
         Citation(raw_text="x", citation_key="a2020", is_bibliography_entry=True)
     ]
     assert rule_ids(doc) == ["CITE-002"]
+
+
+def test_cite_002_wording_mentions_formal_in_text_citation() -> None:
+    doc = parse(
+        "# T\n\nIsi (Sari, 2020).\n\n## Daftar Pustaka\n\nSari, D. (2020). A. J.\n"
+        "Wijaya, B. (2018). Dasar kinetika. Penerbit.\n"
+    )
+    issue = next(i for i in CitationSyncAnalyzer().analyze(doc) if i.rule_id == "CITE-002")
+    assert "sitasi in-text formal" in issue.message
+    assert issue.severity.value == "warning"
+    assert issue.evidence["footnotes_present"] is False
+    assert "catatan kaki" not in issue.message
+
+
+def test_cite_002_drops_to_info_when_document_has_footnote_markers() -> None:
+    doc = parse(
+        "# T\n\nIsi (Sari, 2020) dan klaim lain[^1].\n\n[^1]: Wijaya, 2018.\n\n"
+        "## Daftar Pustaka\n\nSari, D. (2020). A. J.\nWijaya, B. (2018). Dasar kinetika. Penerbit.\n"
+    )
+    assert doc.metadata["footnote_paragraphs"]
+    issue = next(i for i in CitationSyncAnalyzer().analyze(doc) if i.rule_id == "CITE-002")
+    assert issue.severity.value == "info"
+    assert "sitasi in-text formal" in issue.message
+    assert "catatan kaki" in issue.message
+    assert issue.evidence["footnotes_present"] is True

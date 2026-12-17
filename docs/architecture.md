@@ -3,7 +3,7 @@
 `naskah-lint` memakai arsitektur **4-layer pipeline** agar setiap tahap pemrosesan naskah terpisah, mudah diuji, dan 100% lokal secara bawaan (*local-first*).
 
 ```text
-Naskah (.md / .docx / .pdf) + rules/*.yaml    (.tex, ./refs/*.pdf: roadmap)
+Naskah (.md / .docx / .pdf) + rules/*.yaml    (.tex dan ./refs/*.pdf: roadmap)
                         |
                         v
         [ Layer 1: Parsers (parsers/) ]
@@ -12,38 +12,46 @@ Naskah (.md / .docx / .pdf) + rules/*.yaml    (.tex, ./refs/*.pdf: roadmap)
                         v
         [ Layer 2: Analyzers (analyzers/) ]
         -> slop_linter, citation_sync            (aktif, offline)
-        -> bib_verifier, source_grounding,
-           similarity, claim_auditor             (stub)
+        -> internal_grounding (GROUND-001),
+           internal_similarity (SIM-001)         (aktif, offline, v0.2a)
+        -> bib_verifier                          (aktif; jaringan hanya dengan --online)
+        -> source_grounding, similarity          (stub, ./refs/, v0.3)
+        -> claim_auditor                         (stub, v0.3)
         -> menghasilkan daftar Issue
                         |
                         v
-        [ Layer 3: Storage (storage/) ]          (stub, dipakai mulai Tahap B)
+        [ Layer 3: Storage (storage/) ]          (aktif: LocalCache metadata_cache untuk bib_verifier)
                         |
                         v
         [ Layer 4: Reporters (reporters/) ]
         -> Terminal (Rich), HTML mandiri, JSON
 ```
 
-`pipeline.py` menyambungkan layer 1, 2, dan 4: `run_check(path, profile, rules_dir, language)` memilih parser dari ekstensi, menjalankan analyzer yang diaktifkan profil, lalu mengembalikan `(Document, AuditReport)`. `cli.py` hanya memvalidasi argumen, memanggil `run_check`, dan memanggil reporter.
+`pipeline.py` menyambungkan layer 1, 2, dan 4: `run_check(path, profile, rules_dir, language, online=..., cache_db=...)` memilih parser dari ekstensi, menjalankan analyzer yang diaktifkan profil (`checks:`), lalu mengembalikan `(Document, AuditReport)`. `cli.py` hanya memvalidasi argumen, memanggil `run_check`, dan memanggil reporter.
 
-## Status modul (v0.1 Tahap A)
+## Status modul (v0.2a)
 
 | Modul | Status | Catatan |
 | --- | --- | --- |
 | `models/schemas.py` | Aktif | `Document`, `Citation`, `Issue`, `AuditReport` (+ `metrics`, `sorted_issues()`). |
-| `config.py` | Aktif | `ProfileConfig`, `RuntimeConfig`, `SlopRule`/`RuleFile` (validasi ketat: `extra="forbid"`, regex diuji saat dimuat), `resolve_rules_dir`. |
+| `config.py` | Aktif | `ProfileConfig` (termasuk `grounding_rule_files`, `grounding_exempt_*`, `duplication_exempt_sections`), `RuntimeConfig`, `SlopRule`/`RuleFile`, `GroundingPattern`/`GroundingRuleFile` (validasi ketat: `extra="forbid"`, regex diuji saat dimuat, `id` unik, pemicu wajib punya `suggestion`), `load_grounding_patterns`, `resolve_rules_dir`. |
 | `textutils.py` | Aktif | Pemisah kalimat (paham singkatan `dkk.`, `hlm.`), statistik panjang kalimat, `make_excerpt`. |
 | `pipeline.py` | Aktif | Orkestrasi parser, analyzer, dan laporan. |
-| `parsers/base.py` | Aktif | `BaseParser`, `Block`, dan `assemble_document()` (bagian, pemisahan daftar pustaka, ekstraksi sitasi). |
-| `parsers/markdown_parser.py` | Aktif | `.md`: heading, paragraf, daftar, blockquote, persamaan `$$`, front matter/kode/tabel dilewati. |
-| `parsers/docx_parser.py` | Aktif (best-effort) | Heading dari style, kutipan blok dari style `Quote`, persamaan OMML dicatat; tabel dilewati. |
+| `parsers/base.py` | Aktif | `BaseParser`, `Block` (termasuk `footnote_refs`), dan `assemble_document()` (bagian, pemisahan daftar pustaka, ekstraksi sitasi, metadata catatan kaki). |
+| `parsers/markdown_parser.py` | Aktif | `.md`: heading, paragraf, daftar, blockquote, persamaan `$$`, penanda catatan kaki `[^n]` (definisinya dilewati), front matter/kode/tabel dilewati. |
+| `parsers/docx_parser.py` | Aktif (best-effort) | Heading dari style, kutipan blok dari style `Quote`, persamaan OMML dicatat, penanda `w:footnoteReference`/`w:endnoteReference` dicatat per paragraf (isi catatan kaki belum dibaca); tabel dilewati. |
 | `parsers/citation_extractor.py` | Aktif (heuristik) | In-text APA/Harvard/IEEE dan entri daftar pustaka. |
-| `parsers/pdf_parser.py` | Aktif (best-effort) | Ekstraksi per halaman via `pdfplumber` (MIT), urutan baca 2-kolom *best-effort*, pembersihan *running header/footer*, *de-hyphenation*, dan peringatan aman untuk PDF scan (tanpa OCR). |
+| `parsers/pdf_parser.py` | Aktif (best-effort) | Ekstraksi per halaman via `pdfplumber` (MIT), urutan baca 2-kolom *best-effort*, pembersihan *running header/footer*, *de-hyphenation*, dan peringatan aman untuk PDF scan (tanpa OCR). Penanda catatan kaki tidak dapat dideteksi. |
 | `parsers/latex_parser.py` | Stub | Memunculkan `NotImplementedError`; CLI memberi pesan jujur. |
 | `analyzers/slop_linter.py` | Aktif | Frasa, regex, klaster transisi, burstiness, metrik per bagian. |
-| `analyzers/citation_sync.py` | Aktif | Sitasi yatim dua arah, duplikat, gaya tidak cocok. |
-| `analyzers/bib_verifier.py`, `source_grounding.py`, `similarity.py`, `claim_auditor.py` | Stub | Tahap B (bib_verifier), v0.2, v0.3. |
-| `storage/cache.py` | Stub | Dipakai bersama `bib_verifier` di Tahap B. |
+| `analyzers/citation_sync.py` | Aktif | Sitasi yatim dua arah (`CITE-001`), entri tidak ditemukan sebagai sitasi in-text formal (`CITE-002`, turun ke `INFO` bila ada penanda catatan kaki), duplikat, gaya tidak cocok. |
+| `analyzers/internal_grounding.py` | Aktif (v0.2a) | `GROUND-001`: klaim empiris/rujukan studi tanpa sitasi in-text formal. Heuristik, offline. |
+| `analyzers/internal_similarity.py` | Aktif (v0.2a) | `SIM-001`: duplikasi internal antar paragraf (n-gram 8 kata + `rapidfuzz`), satu temuan per pasangan paragraf. |
+| `analyzers/_common.py` | Aktif (v0.2a) | Pembantu bersama: rantai judul bagian (pewarisan pengecualian ke subbab), paragraf prosa, lokasi. |
+| `analyzers/bib_verifier.py` | Aktif | `BIB-000`–`BIB-004`. Crossref lebih dulu, OpenAlex hanya sebagai fallback. Yang disimpan hanya `title`, `authors`, `year`, `doi` (belum ada abstrak). Jaringan hanya dengan `--online`. |
+| `analyzers/source_grounding.py`, `similarity.py` | Stub | Terhadap PDF di `./refs/`, roadmap v0.3. |
+| `analyzers/claim_auditor.py` | Stub | Roadmap v0.3. |
+| `storage/cache.py` | Aktif | `LocalCache` SQLite dengan satu tabel `metadata_cache` (TTL 7 hari). Belum ada `schema_meta` maupun FTS5 (direncanakan v0.2b dan v0.3). |
 | `reporters/terminal.py`, `html_report.py`, `json_report.py` | Aktif | HTML satu file, CSS inline, tanpa CDN dan tanpa JavaScript. |
 
 ## Alur data dan kontrak lokasi
@@ -52,15 +60,47 @@ Naskah (.md / .docx / .pdf) + rules/*.yaml    (.tex, ./refs/*.pdf: roadmap)
   - `paragraph_lines`: nomor baris awal tiap paragraf.
   - `line_numbers_are_source`: `True` untuk Markdown. Untuk `.docx` dan `.pdf` nilainya `False`, sehingga laporan memakai "paragraf N" (dan `hlm. N` untuk PDF) dan bukan nomor baris palsu.
   - `bibliography_paragraph_indices`, `bibliography_heading_index`, `equations`, `parse_warnings`.
+  - `footnote_paragraphs`: indeks paragraf yang memuat penanda catatan kaki/akhir (hanya penanda, bukan isinya).
+  - `footnote_detection`: `"reliable"` (Markdown, `.docx`) atau `"unavailable"` (PDF dan format tak dikenal). Bila `"unavailable"`, analisis klaim bersikap lebih konservatif.
 - Bagian daftar pustaka dikenali dari heading `Daftar Pustaka` / `Referensi` / `References` / `Bibliography` (atau baris pendek berjudul sama bila file tidak memakai style heading). Bagian ini dikecualikan dari pemeriksaan prosa dan sitasi in-text.
 - Kunci pencocokan sitasi: nama belakang penulis pertama + tahun (`sari2020`) atau nomor untuk IEEE (`3`).
 
 ## Cara aturan YAML dibaca
 
-`SlopLinter.load_rules()` memuat `enabled_rule_files` dari profil. Bila `--lang id|en` diberikan, hanya file berbahasa itu yang dipakai; `auto` memakai semuanya. Ambang profil menimpa nilai bawaan aturan untuk `min_sentence_burstiness_std` dan `max_rigid_transition_ratio`. Detail skema ada di [writing-rules.md](writing-rules.md).
+`SlopLinter.load_rules()` memuat `enabled_rule_files` dari profil. Bila `--lang id|en` diberikan, hanya file berbahasa itu yang dipakai; `auto` memakai semuanya. Ambang profil menimpa nilai bawaan aturan untuk `min_sentence_burstiness_std` dan `max_rigid_transition_ratio`.
+
+Audit draf mandiri memakai daftar terpisah, `grounding_rule_files`, yang dimuat oleh `load_grounding_patterns()` dengan filter bahasa yang sama. Pemisahan ini mencegah `SlopLinter` memuat pola grounding sebagai aturan slop. Detail skema kedua jenis file ada di [writing-rules.md](writing-rules.md).
+
+## Audit draf mandiri (v0.2a)
+
+Dua analyzer ini hanya memerlukan satu file draf. Tidak ada akses `./refs/` dan tidak ada jaringan.
+
+**`GROUND-001` (`InternalGroundingAnalyzer`)** bekerja per paragraf prosa:
+
+1. Lewati heading, kutipan blok, daftar pustaka, paragraf pendek (`grounding_min_words`, default 12), dan paragraf yang memiliki sitasi in-text formal atau penanda catatan kaki.
+2. Lewati paragraf di bagian yang dikecualikan profil (`grounding_exempt_sections`). Pencocokan memakai rantai judul dari bab induk sehingga subbab mewarisi pengecualian. `grounding_exempt_numeric_sections` hanya membebaskan pemicu angka.
+3. Cari pemicu `external_study` dan `numeric_claim` per kalimat. Rujukan diri, rujukan silang, dan rujukan hukum pada kalimat yang sama membatalkan pemicu studi. Pemicu angka dibatalkan bila paragraf memuat rujukan diri atau silang (data sendiri, "Tabel 2"), atau kalimatnya memuat rujukan hukum.
+4. Severity `INFO`. `WARNING` hanya bila sinyal studi dan angka muncul bersamaan pada dokumen non-PDF.
+5. Bila naskah tidak memiliki sitasi in-text dan tidak ada penanda catatan kaki, hanya satu catatan `INFO` tingkat dokumen yang dikeluarkan (bukan per paragraf). Catatan itu menyebut dua kemungkinan: belum ada sitasi, atau gaya sitasi belum dikenali.
+6. Jumlah temuan dibatasi `internal_max_issues` (default 25); sisanya dirangkum di `notes` laporan.
+
+**`SIM-001` (`InternalDuplicationAnalyzer`)**:
+
+1. Frasa dari pola `similarity_ignore` (hipotesis paralel `H1:`, `Ho:`, rumusan baku) dibuang dari teks sebelum dibandingkan.
+2. Kalimat kurang dari `internal_dup_min_sentence_words` (default 12) diabaikan. Setiap paragraf diubah menjadi set n-gram kata (default n = 8) per kalimat.
+3. Indeks terbalik n-gram menghasilkan pasangan kandidat dalam waktu linier. N-gram yang muncul di lebih dari 10 paragraf dianggap frasa baku.
+4. Pasangan lolos bila tumpang tindih n-gram minimal `internal_dup_min_overlap` (default 0,5), ada kalimat berpasangan dengan `fuzz.ratio` >= 92, dan total kata pada kalimat yang cocok minimal `internal_dup_min_shared_words` (default 24).
+5. Satu isu per pasangan paragraf. `INFO` sebagai dasar, `WARNING` bila tumpang tindih >= `internal_dup_warning` (default 0,8) dan minimal dua kalimat cocok.
+6. Pasangan dilewati bila salah satu paragrafnya berada di bagian `duplication_exempt_sections`.
 
 ## Prinsip Desain
 
 1. **Kontrak data terpusat (`models/schemas.py`):** seluruh komunikasi antar-layer memakai model Pydantic v2.
-2. **Privasi local-first:** naskah diproses di komputer lokal. Tidak ada telemetri. Koneksi internet hanya akan dipakai bila pengguna mengaktifkan `--online` (belum diimplementasikan).
-3. **Dependensi permisif:** MIT, tanpa AGPL (tidak memakai PyMuPDF/`fitz`). Parser Markdown memakai pustaka standar saja.
+2. **Privasi local-first:** naskah diproses di komputer lokal. Tidak ada telemetri. Koneksi internet hanya dipakai bila pengguna mengaktifkan `--online`, dan yang dikirim hanya metadata daftar pustaka (DOI/judul/penulis/tahun), bukan isi naskah.
+3. **Dependensi permisif:** MIT, tanpa AGPL (tidak memakai PyMuPDF/`fitz`). Parser Markdown memakai pustaka standar saja. Audit draf mandiri hanya memakai `rapidfuzz` dan pustaka standar.
+4. **Temuan sebagai petunjuk, bukan tuduhan:** analyzer heuristik (`GROUND-001`, `SIM-001`) memakai severity `INFO` secara bawaan dan pesan yang menyebut kapan temuan boleh diabaikan.
+
+## Rencana berikutnya
+
+- **v0.2b:** abstrak/`topics` OpenAlex untuk `GROUND-002` (opt-in `--online`), `schema_meta` dan tabel `source_docs`/`source_chunks` di `cache.py` (tanpa FTS5), dengan *language guardrail*.
+- **v0.3:** indeks PDF `./refs/` dengan SQLite FTS5 (dan *fallback*), `source_grounding`, `similarity` terhadap PDF, `claim_auditor`.

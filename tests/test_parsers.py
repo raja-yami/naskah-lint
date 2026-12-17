@@ -356,3 +356,59 @@ def test_pdf_parser_strips_last_page_footer_fragment_above_86(tmp_path: Path) ->
 
     assert "Judul Artikel Panjang Sekali" not in doc.raw_text
     assert "Isi halaman 4." in doc.raw_text
+
+
+# ---- Penanda catatan kaki (v0.2a) ------------------------------------------------------
+
+_W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+
+def test_markdown_footnote_markers_and_definitions() -> None:
+    source = (
+        "# Bab\n\nKlaim penting tentang hukum[^1] dan catatan lain[^akhir] di sini.\n\n"
+        "Paragraf tanpa catatan kaki sama sekali di dalamnya.\n\n"
+        "[^1]: Isi catatan kaki pertama dengan Sari (2020).\n"
+        "    lanjutan isi catatan kaki yang menjorok.\n\n"
+        "[^akhir]: Catatan kedua.\n\nParagraf penutup setelah definisi.\n"
+    )
+    doc = MarkdownParser().parse_text(source, Path("t.md"))
+    texts = [p.text for p in doc.paragraphs]
+    assert doc.metadata["footnote_paragraphs"] == [1]
+    assert "[^1]" not in texts[1] and "[^akhir]" not in texts[1]
+    assert not any("Isi catatan kaki" in t or "Catatan kedua" in t for t in texts)
+    assert texts[-1] == "Paragraf penutup setelah definisi."
+    assert doc.metadata["footnote_detection"] == "reliable"
+    assert doc.in_text_citations == []  # definisi footnote tidak dibaca
+
+
+def test_docx_detects_footnote_and_endnote_references(tmp_path: Path) -> None:
+    from docx import Document as new_docx
+    from docx.oxml import parse_xml
+
+    docx = new_docx()
+    docx.add_heading("Pendahuluan", level=1)
+    plain = docx.add_paragraph("Paragraf biasa tanpa catatan kaki apa pun di dalamnya.")
+    assert plain is not None
+    with_note = docx.add_paragraph("Klaim hukum yang dirujuk lewat catatan kaki.")
+    with_note._p.append(
+        parse_xml(f'<w:r xmlns:w="{_W_NS}"><w:footnoteReference w:id="2"/></w:r>')
+    )
+    with_end = docx.add_paragraph("Klaim lain yang dirujuk lewat catatan akhir.")
+    with_end._p.append(parse_xml(f'<w:r xmlns:w="{_W_NS}"><w:endnoteReference w:id="3"/></w:r>'))
+    path = tmp_path / "fn.docx"
+    docx.save(str(path))
+
+    doc = DocxParser().parse(path)
+    assert doc.metadata["footnote_paragraphs"] == [2, 3]
+    assert doc.metadata["footnote_detection"] == "reliable"
+    assert any("catatan kaki" in w for w in doc.metadata["parse_warnings"])
+
+
+def test_pdf_documents_declare_footnote_detection_unavailable() -> None:
+    from naskah_lint.parsers.base import Block, assemble_document
+
+    doc = assemble_document(
+        Path("x.pdf"), DocumentFormat.PDF, "id", [Block("Paragraf dari PDF.", "paragraph")]
+    )
+    assert doc.metadata["footnote_detection"] == "unavailable"
+    assert doc.metadata["footnote_paragraphs"] == []
