@@ -27,3 +27,22 @@ rules:
     suggestion: >
       Variasikan struktur kalimat dengan menempatkan subjek penelitian, metode,
       atau hubungan sebab-akibat langsung di awal kalimat.
+
+  - id: ID-TRANS-002
+    severity: info
+    match_type: sentence_start_cluster
+    case_sensitive: false
+    min_consecutive_or_density: 3
+    patterns:
+      - "pertama,"
+      - "kedua,"
+      - "ketiga,"
+      - "keempat,"
+      - "kelima,"
+    description: >
+      Pola enumerasi berurutan ('Pertama,... Kedua,... Ketiga,...') di awal
+      kalimat atau paragraf berturut-turut sering menandakan struktur daftar
+      khas generasi LLM.
+    suggestion: >
+      Gabungkan poin menjadi paragraf analitis dengan transisi tematik atau
+      hubungan kausal yang lebih alami.

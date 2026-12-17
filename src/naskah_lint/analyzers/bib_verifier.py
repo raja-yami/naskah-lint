@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import re
+import ssl
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
 
 import httpx
 from rapidfuzz import fuzz
+
+try:
+    import truststore
+except ImportError:  # pragma: no cover - optional fallback when truststore is absent
+    truststore = None  # type: ignore[assignment]
 
 from naskah_lint import __version__
 from naskah_lint.models.schemas import Citation, Issue, IssueCategory, Severity
@@ -29,6 +35,13 @@ DEFAULT_USER_AGENT = (
 _TITLE_MIN_CANDIDATE_SCORE = 55.0
 _TITLE_MATCH_THRESHOLD = 75.0
 _AUTHOR_MATCH_THRESHOLD = 75.0
+
+
+def _build_ssl_context() -> ssl.SSLContext:
+    """Create an SSL context using the OS CA store via truststore when available."""
+    if truststore is not None:
+        return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    return ssl.create_default_context()
 
 
 @dataclass
@@ -192,6 +205,7 @@ class BibVerifier:
                 timeout=self.timeout,
                 headers={"User-Agent": self.user_agent},
                 follow_redirects=True,
+                verify=_build_ssl_context(),
             )
             owns_client = True
 

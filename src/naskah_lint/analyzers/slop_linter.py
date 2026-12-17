@@ -310,6 +310,37 @@ class SlopLinter:
                         },
                     )
                 )
+
+            if not run_issue_found:
+                seen_paragraphs: list[Paragraph] = []
+                for p, _s in sentences:
+                    if not seen_paragraphs or seen_paragraphs[-1].index != p.index:
+                        seen_paragraphs.append(p)
+                para_flags = [p.text.lstrip().lower().startswith(starts) for p in seen_paragraphs]
+                p_start = 0
+                for pos in range(len(para_flags) + 1):
+                    if pos < len(para_flags) and para_flags[pos]:
+                        continue
+                    p_run = pos - p_start
+                    if p_run >= min_run:
+                        first_para = seen_paragraphs[p_start]
+                        first_sent = split_sentences(first_para.text)[0]
+                        issues.append(
+                            self._make_issue(
+                                rule,
+                                f"{p_run} paragraf berturut-turut diawali kata hubung/enumerasi "
+                                "formal. " + rule.description.strip(),
+                                self._location(document, first_para, 0),
+                                make_excerpt(first_para.text, 0, len(first_sent)),
+                                {
+                                    "match_type": "sentence_start_cluster",
+                                    "kind": "consecutive_paragraphs",
+                                    "run_length": p_run,
+                                    "section": title,
+                                },
+                            )
+                        )
+                    p_start = pos + 1
         return issues
 
     # ---- burstiness --------------------------------------------------------------

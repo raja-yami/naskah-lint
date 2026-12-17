@@ -264,3 +264,95 @@ def test_pdf_parser_rejects_corrupt_file(tmp_path: Path) -> None:
     bad.write_bytes(b"bukan pdf")
     with pytest.raises(ValueError, match="Gagal membuka"):
         PdfParser().parse(bad)
+
+
+def test_pdf_parser_rejects_alpha_author_and_colon_list_headings(tmp_path: Path) -> None:
+    words = [
+        _word("1.", 72, 85, 100),
+        _word("Integrasi", 90, 145, 100),
+        _word("Etika:", 150, 190, 100),
+        _word("Lembaga", 195, 245, 100),
+        _word("pendidikan", 250, 315, 100),
+        _word("harus", 320, 355, 100),
+        _word("konsisten", 360, 420, 100),
+        _word("Daftar", 72, 115, 140),
+        _word("Pustaka", 120, 175, 140),
+        _word("A.", 72, 86, 170),
+        _word("Gunawan", 90, 145, 170),
+        _word("Setiardja.", 150, 210, 170),
+        _word("1993.", 215, 250, 170),
+        _word("Hak-hak", 255, 305, 170),
+    ]
+    pdf_path = tmp_path / "headings_edge.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4")
+    with patch("naskah_lint.parsers.pdf_parser.pdfplumber.open", return_value=_mock_pdfplumber([_fake_pdf_page(words)])):
+        doc = PdfParser().parse(pdf_path)
+
+    headings = [p.text for p in doc.paragraphs if p.is_heading]
+    assert headings == ["Daftar Pustaka"]
+    assert any("A. Gunawan Setiardja. 1993. Hak-hak" in e.raw_text for e in doc.bibliography_entries)
+
+
+def test_pdf_parser_bibliography_page_range_url_and_next_entry_split(tmp_path: Path) -> None:
+    words = [
+        _word("Referensi", 72, 130, 80),
+        _word("Sun,", 72, 100, 110),
+        _word("X.", 105, 120, 110),
+        _word("(2024).", 125, 165, 110),
+        _word("Title,", 170, 205, 110),
+        _word("357-", 210, 235, 110),
+        _word("374.", 108, 135, 126),
+        _word("https://doi.org/10.1080/17544750.2024.2425662", 140, 420, 126),
+        _word("Nugraha,", 72, 125, 142),
+        _word("H.", 130, 145, 142),
+        _word("S.", 150, 162, 142),
+        _word("(2023).", 167, 207, 142),
+        _word("Etika", 212, 245, 142),
+        _word("digital.", 250, 295, 142),
+    ]
+    pdf_path = tmp_path / "bib_url.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4")
+    with patch("naskah_lint.parsers.pdf_parser.pdfplumber.open", return_value=_mock_pdfplumber([_fake_pdf_page(words)])):
+        doc = PdfParser().parse(pdf_path)
+
+    entries = doc.bibliography_entries
+    assert len(entries) == 2
+    assert entries[0].citation_key == "sun2024"
+    assert entries[0].doi == "10.1080/17544750.2024.2425662"
+    assert entries[1].citation_key == "nugraha2023"
+
+
+def test_pdf_parser_strips_last_page_footer_fragment_above_86(tmp_path: Path) -> None:
+    pages = [
+        _fake_pdf_page(
+            [
+                _word("Isi halaman 1.", 72, 200, 150, 160),
+                _word("Judul Artikel Panjang Sekali", 72, 300, 790, 800),
+            ]
+        ),
+        _fake_pdf_page(
+            [
+                _word("Isi halaman 2.", 72, 200, 150, 160),
+                _word("Judul Artikel Panjang Sekali", 72, 300, 790, 800),
+            ]
+        ),
+        _fake_pdf_page(
+            [
+                _word("Isi halaman 3.", 72, 200, 150, 160),
+                _word("Judul Artikel Panjang Sekali", 72, 300, 790, 800),
+            ]
+        ),
+        _fake_pdf_page(
+            [
+                _word("Isi halaman 4.", 72, 200, 150, 160),
+                _word("Judul Artikel Panjang Sekali", 72, 300, 685, 695),  # 695/842 = 0.825
+            ]
+        ),
+    ]
+    pdf_path = tmp_path / "last_footer.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4")
+    with patch("naskah_lint.parsers.pdf_parser.pdfplumber.open", return_value=_mock_pdfplumber(pages)):
+        doc = PdfParser().parse(pdf_path)
+
+    assert "Judul Artikel Panjang Sekali" not in doc.raw_text
+    assert "Isi halaman 4." in doc.raw_text

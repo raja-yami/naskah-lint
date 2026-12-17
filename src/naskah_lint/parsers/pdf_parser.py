@@ -29,6 +29,10 @@ _ROMAN_HEADING = re.compile(r"^\s*([IVXLC]+)\.\s+([A-ZÀ-Þ].+)$")
 _LIST_OR_BIB_LEAD = re.compile(r"^\s*(?:\[\d{1,4}\]|\d{1,3}[.)]|[•\-*])\s+")
 _HYPHEN_BREAK = re.compile(r"[A-Za-zÀ-Þà-þ]-$")
 _URL_OR_DOI_TAIL = re.compile(r"(?:https?://|doi:\s*|10\.\d{4,9}/)\S+$", re.IGNORECASE)
+_PAGE_RANGE_URL_CONT = re.compile(
+    r"^\s*\d{1,4}\.\s+(?:https?://|doi:\s*|10\.\d{4,9}/)", re.IGNORECASE
+)
+_BIB_YEAR_PATTERN = re.compile(r"(?:^|[.(,\s])(?:19|20)\d{2}[a-z]?(?:[.)\s,]|$)")
 _SENTENCE_END = re.compile(r"[.?!:][\"'\u201d\u2019)]*$")
 
 _COMMON_HEADINGS = frozenset(
@@ -254,17 +258,26 @@ def _strip_running_headers_footers(
 
     min_pages = 2 if num_pages == 2 else max(3, (num_pages + 1) // 2)
     repeated = {key for key, count in margin_counts.items() if count >= min_pages}
+    repeated_fragments = {norm for (_pos, norm) in repeated if len(norm) >= 10}
 
     cleaned_pages: list[list[_Line]] = []
     for lines, height in zip(pages_lines, page_heights, strict=True):
         kept: list[_Line] = []
-        for line in lines:
+        last_idx = len(lines) - 1
+        for idx, line in enumerate(lines):
             is_top = line.top <= height * 0.14
             is_bottom = line.bottom >= height * 0.86
+            is_near_bottom_edge = idx >= max(0, last_idx - 1) and line.bottom >= height * 0.80
             norm = _normalize_margin(line.text)
-            if is_top and ("top", norm) in repeated:
+            if is_top and (
+                ("top", norm) in repeated
+                or any(frag in norm for frag in repeated_fragments)
+            ):
                 continue
-            if is_bottom and ("bottom", norm) in repeated:
+            if (is_bottom or is_near_bottom_edge) and (
+                ("bottom", norm) in repeated
+                or any(frag in norm for frag in repeated_fragments)
+            ):
                 continue
             if (is_top or is_bottom) and _STANDALONE_PAGE_NUM.match(line.text):
                 continue
@@ -273,7 +286,7 @@ def _strip_running_headers_footers(
     return cleaned_pages
 
 
-def _detect_heading(text: str) -> tuple[bool, int]:
+def _detect_heading(text: str, *, in_bibliography: bool = False) -> tuple[bool, int]:
     stripped = text.strip()
     if len(stripped) < 2 or len(stripped) > 90:
         return False, 1
@@ -285,10 +298,22 @@ def _detect_heading(text: str) -> tuple[bool, int]:
     if num_match:
         first_num = int(num_match.group(1).split(".")[0])
         rest = num_match.group(2).strip()
-        if first_num < 50 and len(rest.split()) <= 12 and not stripped.endswith((".", ",", ";")):
+        has_long_colon_clause = ":" in rest and len(rest.split(":", 1)[1].split()) >= 3
+        if (
+            first_num < 50
+            and len(rest.split()) <= 12
+            and not has_long_colon_clause
+            and not stripped.endswith((".", ",", ";"))
+        ):
             return True, min(3, num_match.group(1).count(".") + 1)
     alpha_match = _ALPHA_HEADING.match(stripped)
-    if alpha_match and len(stripped.split()) <= 10 and not stripped.endswith((".", ",", ";")):
+    if (
+        not in_bibliography
+        and alpha_match
+        and len(stripped.split()) <= 10
+        and not stripped.endswith((".", ",", ";"))
+        and not _BIB_YEAR_PATTERN.search(stripped)
+    ):
         return True, 2
     roman_match = _ROMAN_HEADING.match(stripped)
     if roman_match and len(stripped.split()) <= 10 and not stripped.endswith((".", ",", ";")):
@@ -318,16 +343,24 @@ def _should_break(
     *,
     in_bibliography: bool,
 ) -> bool:
-    if _detect_heading(prev.text)[0] or _detect_heading(curr.text)[0]:
+    if (
+        _detect_heading(prev.text, in_bibliography=in_bibliography)[0]
+        or _detect_heading(curr.text, in_bibliography=in_bibliography)[0]
+    ):
         return True
-    if _LIST_OR_BIB_LEAD.match(curr.text):
+    if _LIST_OR_BIB_LEAD.match(curr.text) and not (
+        in_bibliography and _PAGE_RANGE_URL_CONT.match(curr.text)
+    ):
         return True
 
     same_page = prev.page == curr.page
     same_col = same_page and abs(prev.col_x0 - curr.col_x0) < 25.0
-    if not same_page:
-        return bool(_SENTENCE_END.search(prev.text))
-    if not same_col:
+    if not same_page or not same_col:
+        if in_bibliography:
+            if prev.x0 - curr.x0 > 6.0:
+                return True
+            if curr.x0 <= curr.col_x0 + 4.0 and _URL_OR_DOI_TAIL.search(prev.text):
+                return True
         return bool(_SENTENCE_END.search(prev.text))
 
     gap = curr.top - prev.bottom
@@ -365,7 +398,7 @@ def _reconstruct_blocks(lines: list[_Line]) -> list[Block]:
         nonlocal buf_text
         cleaned = normalize_ws(buf_text)
         if cleaned:
-            is_head, level = _detect_heading(cleaned)
+            is_head, level = _detect_heading(cleaned, in_bibliography=in_bibliography)
             blocks.append(
                 Block(
                     text=cleaned,
@@ -377,7 +410,7 @@ def _reconstruct_blocks(lines: list[_Line]) -> list[Block]:
         buf_text = ""
 
     for line in lines:
-        is_head, _ = _detect_heading(line.text)
+        is_head, head_level = _detect_heading(line.text, in_bibliography=in_bibliography)
         if prev_line is None:
             buf_text = line.text
             buf_page = line.page
@@ -392,7 +425,7 @@ def _reconstruct_blocks(lines: list[_Line]) -> list[Block]:
             flush()
             if is_bibliography_title(line.text):
                 in_bibliography = True
-            elif _detect_heading(line.text)[1] == 1:
+            elif head_level == 1:
                 in_bibliography = False
             prev_line = None
             continue

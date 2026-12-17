@@ -88,3 +88,39 @@ def test_bibliography_title_matching() -> None:
     ):
         assert is_bibliography_title(title), title
     assert not is_bibliography_title("Referensi silang antarbagian dibahas nanti")
+
+
+def test_rejects_glued_alphanumeric_code_as_citation() -> None:
+    extractor = CitationExtractor()
+    assert extractor.find_citations("Kode sistem (WI2006) dan (ISO2022) bukan sitasi.") == []
+    assert [c.citation_key for _o, c in extractor.find_citations("Lihat (Sari, 2020).")] == ["sari2020"]
+
+
+def test_parses_old_style_author_year_and_ditto_dash_entries() -> None:
+    from pathlib import Path
+
+    from naskah_lint.models.schemas import Document, DocumentFormat, Paragraph
+
+    extractor = CitationExtractor()
+    e1 = extractor.parse_reference("A. Gunawan Setiardja. 1993. Hak-hak Asasi Manusia. Yogyakarta: Kanisius.")
+    assert e1.citation_key == "setiardja1993"
+    assert e1.year == 1993
+
+    e2 = extractor.parse_reference("Darji Darmodihardjo dan Sidharta.1996. Penjabaran Nilai-nilai Pancasila. Jakarta: Raja.")
+    assert e2.citation_key == "darmodihardjo1996"
+    assert e2.year == 1996
+
+    doc = Document(
+        path=Path("x.pdf"),
+        format=DocumentFormat.PDF,
+        paragraphs=[
+            Paragraph(index=0, text="Daftar Pustaka", is_heading=True),
+            Paragraph(index=1, text="Bismar Siregar. 1983. Berbagai Segi Hukum. Bandung: Alumni."),
+            Paragraph(index=2, text="------------------1998. Hukum Acara Pidana Dalam Praktik. Jakarta: Djambatan."),
+        ],
+        metadata={"bibliography_paragraph_indices": [1, 2]},
+    )
+    entries = extractor.extract_bibliography(doc)
+    assert [e.citation_key for e in entries] == ["siregar1983", "siregar1998"]
+    assert entries[1].authors == ["Bismar Siregar"]
+    assert entries[1].year == 1998

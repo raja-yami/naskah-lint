@@ -177,3 +177,21 @@ def test_audit_report_recompute_summary() -> None:
     assert summary.total_issues == 1
     assert summary.by_severity["warning"] == 1
     assert summary.word_count == 5
+
+
+def test_indonesian_ai_slop_phrases_and_consecutive_enumeration(rules_dir: Path) -> None:
+    text = (
+        "# Pembahasan\n\n"
+        "Teknologi ini mengubah lanskap pendidikan dan memiliki peran strategis dalam "
+        "pendekatan komprehensif yang tidak dapat diabaikan serta tidak dapat dianggap remeh.\n\n"
+        "Pertama, faktor anonimitas memicu perilaku negatif. Hal ini terjadi setiap hari.\n\n"
+        "Kedua, literasi digital masih rendah. Banyak pengguna belum memahaminya.\n\n"
+        "Ketiga, normalisasi ujaran kasar memperburuk situasi. Pengawasan perlu ditingkatkan.\n"
+    )
+    issues = lint(text, rules_dir, profile="makalah")
+    rule_ids = {i.rule_id for i in issues}
+    assert {"ID-SLOP-001", "ID-SLOP-002", "ID-SLOP-003", "ID-SLOP-004", "ID-TRANS-002"} <= rule_ids
+    assert any(
+        i.rule_id == "ID-TRANS-002" and i.evidence.get("kind") == "consecutive_paragraphs"
+        for i in issues
+    )

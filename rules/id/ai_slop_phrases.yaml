@@ -15,6 +15,7 @@ rules:
       - "di era globalisasi yang semakin maju"
       - "di tengah pesatnya perkembangan teknologi"
       - "dalam lanskap yang terus berubah"
+      - "mengubah lanskap"
     description: "Pembukaan klise generik yang menunda inti masalah penelitian."
     suggestion: >
       Langsung sebutkan konteks spesifik objek kajian, data, atau fenomena
@@ -31,6 +32,9 @@ rules:
       - "perlu digarisbawahi bahwa"
       - "menggarisbawahi pentingnya"
       - "tak dapat dipungkiri bahwa"
+      - "tidak dapat diabaikan"
+      - "tidak dapat dianggap remeh"
+      - "tidak dapat dipandang sebelah mata"
     description: "Penekanan retoris khas terjemahan 'it is worth noting that' atau 'underscores the importance'."
     suggestion: >
       Hapus frasa pembuka dan langsung tuliskan fakta atau argumennya disertai
@@ -45,6 +49,9 @@ rules:
       - "memegang peranan krusial dalam"
       - "berperan sebagai jembatan antara"
       - "menjembatani kesenjangan antara"
+      - "memiliki peran strategis"
+      - "memegang peran strategis"
+      - "peran strategis dalam"
     description: "Metafora generik tanpa penjelasan mekanisme kausal yang terukur."
     suggestion: >
       Jelaskan peran spesifiknya dengan kata kerja konkret (misal: menurunkan
@@ -57,8 +64,12 @@ rules:
     patterns:
       - "secara holistik dan komprehensif"
       - "pendekatan yang komprehensif dan terintegrasi"
+      - "pendekatan komprehensif"
+      - "pendekatan yang komprehensif"
+      - "upaya yang komprehensif"
       - "solusi yang inovatif dan efektif"
       - "membuka peluang baru yang menjanjikan"
+      - "langkah konkret dan terukur"
     description: "Tumpukan kata sifat abstrak yang terdengar meyakinkan tetapi miskin bukti."
     suggestion: >
       Ganti kata sifat abstrak dengan cakupan metode, metrik evaluasi, atau
@@ -85,6 +96,8 @@ rules:
       - "sebagai kesimpulan, dapat disimpulkan bahwa"
       - "pada akhirnya, penelitian ini menunjukkan"
       - "masa depan penelitian ini tampak cerah"
+      - "sebagai penutup, dapat disimpulkan"
+      - "secara keseluruhan, dapat disimpulkan"
     description: "Penutup klise atau pleonasme yang mengulang kata kesimpulan secara mekanis."
     suggestion: >
       Tutup bagian dengan temuan utama, angka hasil uji, atau keterbatasan studi secara ringkas.

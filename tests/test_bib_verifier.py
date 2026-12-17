@@ -220,3 +220,20 @@ def test_json_reporter_serializes_audit_report() -> None:
     payload: dict[str, Any] = json.loads(JsonReporter().to_json(report))
     assert payload["profile"] == "makalah"
     assert payload["summary"]["total_issues"] == 0
+
+
+def test_build_ssl_context_respects_truststore_and_never_disables_verify(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ssl
+
+    from naskah_lint.analyzers import bib_verifier
+
+    ctx = bib_verifier._build_ssl_context()
+    assert isinstance(ctx, ssl.SSLContext)
+    assert ctx.verify_mode != ssl.CERT_NONE
+
+    monkeypatch.setattr(bib_verifier, "truststore", None)
+    fallback_ctx = bib_verifier._build_ssl_context()
+    assert isinstance(fallback_ctx, ssl.SSLContext)
+    assert fallback_ctx.verify_mode != ssl.CERT_NONE

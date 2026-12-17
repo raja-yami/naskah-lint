@@ -49,7 +49,7 @@ _BIB_TITLE = re.compile(
 
 _PAREN = re.compile(r"\(([^()]{2,250}?)\)")
 _PART = re.compile(
-    rf"^(?P<authors>[^\d()]*?),?\s*(?P<year>{_YEAR}[a-z]?|n\.d\.|t\.t\.)(?:\s*[,:]\s*[^()]*)?$"
+    rf"^(?P<authors>[^\d()]*?)(?:\s*,\s*|\s+)(?P<year>{_YEAR}[a-z]?|n\.d\.|t\.t\.)(?:\s*[,:]\s*[^()]*)?$"
 )
 _LEAD_WORDS = re.compile(r"^(?:lihat|see|cf\.?|e\.g\.,?|misalnya|bandingkan)\s+", re.IGNORECASE)
 _NARRATIVE = re.compile(
@@ -64,7 +64,8 @@ _DOI = re.compile(r"\b(10\.\d{4,9}/[^\s\"<>]+)", re.IGNORECASE)
 _IEEE_LEAD = re.compile(r"^\s*\[(\d{1,4})\]\s*")
 _NUM_LEAD = re.compile(r"^\s*(\d{1,3})[.)]\s+")
 _YEAR_PAREN = re.compile(rf"\(\s*({_YEAR}[a-z]?|n\.d\.|t\.t\.)\s*\)")
-_YEAR_DOT = re.compile(rf"[\s,]({_YEAR}[a-z]?)[.,]\s")
+_YEAR_DOT = re.compile(rf"[\s.,]({_YEAR}[a-z]?)[.,]\s")
+_DITTO_DASH = re.compile(r"^\s*(?:[-–—]{3,}|_{3,})\s*")
 _SURNAME_INITIALS = re.compile(
     rf"({_PARTICLE_RE}{_NAME}(?:\s{_NAME})*),\s*(?:[A-ZÀ-Þ]\.(?:\s*-?\s*)?)+"
 )
@@ -247,7 +248,9 @@ class CitationExtractor:
 
     # ---- bibliography ------------------------------------------------------------
 
-    def parse_reference(self, text: str) -> Citation:
+    def parse_reference(
+        self, text: str, *, fallback_authors: Sequence[str] | None = None
+    ) -> Citation:
         """Parse one bibliography entry into a Citation (best-effort)."""
         raw = normalize_ws(text)
         doi_match = _DOI.search(raw)
@@ -262,7 +265,7 @@ class CitationExtractor:
             return self._parse_ieee(raw, lead.group(1), raw[lead.end() :], doi)
         if numbered:
             raw = raw[numbered.end() :]
-        return self._parse_author_year(raw, doi)
+        return self._parse_author_year(raw, doi, fallback_authors=fallback_authors)
 
     def _parse_ieee(self, raw: str, number: str, rest: str, doi: str | None) -> Citation:
         quoted = _QUOTED_TITLE.search(rest)
@@ -282,31 +285,53 @@ class CitationExtractor:
             is_bibliography_entry=True,
         )
 
-    def _parse_author_year(self, raw: str, doi: str | None) -> Citation:
+    def _parse_author_year(
+        self,
+        raw: str,
+        doi: str | None,
+        *,
+        fallback_authors: Sequence[str] | None = None,
+    ) -> Citation:
         year_str: str | None = None
         prefix = ""
         after = ""
-        paren = _YEAR_PAREN.search(raw[:250])
+        is_ditto = False
+        working = raw
+        ditto_match = _DITTO_DASH.match(raw)
+        if ditto_match:
+            is_ditto = True
+            working = " " + raw[ditto_match.end() :]
+
+        paren = _YEAR_PAREN.search(working[:250])
         if paren:
             year_str = paren.group(1)
-            prefix, after = raw[: paren.start()], raw[paren.end() :]
+            prefix, after = working[: paren.start()], working[paren.end() :]
         else:
-            dotted = _YEAR_DOT.search(raw[:250])
+            dotted = _YEAR_DOT.search(working[:250])
             if dotted:
                 year_str = dotted.group(1)
-                prefix, after = raw[: dotted.start()], raw[dotted.end() :]
+                prefix, after = working[: dotted.start()], working[dotted.end() :]
 
         authors: list[str] = []
         first_phrase = ""
-        if year_str and prefix and len(prefix) <= 250:
+        if is_ditto and year_str:
+            if fallback_authors:
+                authors = list(fallback_authors)
+                first_phrase = authors[0]
+        elif year_str and prefix and len(prefix) <= 250:
             authors = [m.group(1).strip() for m in _SURNAME_INITIALS.finditer(prefix)]
             if authors:
                 first_phrase = authors[0]
             else:
                 organisation = prefix.strip(" .,&")
                 if organisation:
-                    authors = [organisation]
-                    first_phrase = organisation
+                    split_org = [
+                        seg.strip(" .,&")
+                        for seg in re.split(r"\s+(?:dan|and)\s+|\s*&\s*", organisation)
+                        if seg.strip(" .,&")
+                    ]
+                    authors = split_org or [organisation]
+                    first_phrase = authors[0]
 
         key = make_key(first_phrase, year_str) if first_phrase and year_str else None
         title = self._guess_title(after) if year_str else None
@@ -334,12 +359,15 @@ class CitationExtractor:
     def extract_bibliography(self, document: Document) -> list[Citation]:
         """Extract structured entries from the Daftar Pustaka / References section."""
         entries: list[Citation] = []
+        last_authors: list[str] = []
         source_lines = bool(document.metadata.get("line_numbers_are_source", True))
         for index in sorted(document.bibliography_paragraph_indices()):
             paragraph = document.paragraphs[index]
             if paragraph.is_heading or not paragraph.text.strip():
                 continue
-            entry = self.parse_reference(paragraph.text)
+            entry = self.parse_reference(paragraph.text, fallback_authors=last_authors)
+            if entry.authors:
+                last_authors = list(entry.authors)
             entry.location = SourceLocation(
                 section=paragraph.section,
                 paragraph_index=paragraph.index,

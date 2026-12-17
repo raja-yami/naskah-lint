@@ -45,7 +45,7 @@ Banyak mahasiswa kini memakai AI saat menyusun laporan praktikum, tugas kuliah, 
 | **File naskah** | Rancangan dukungan format: `.docx` (Word), `.pdf`, `.tex` (LaTeX), dan `.md` (Markdown). |
 
 Dependensi inti proyek (berlisensi permisif, bebas dependensi AGPL seperti PyMuPDF/`fitz`):
-`python-docx`, `pypdf`, `pdfplumber`, `typer`, `rich`, `pydantic`, `PyYAML`, `httpx`, `rapidfuzz`, `rank-bm25`, dan `scikit-learn`.
+`python-docx`, `pypdf`, `pdfplumber`, `typer`, `rich`, `pydantic`, `PyYAML`, `httpx`, `truststore`, `rapidfuzz`, `rank-bm25`, dan `scikit-learn`.
 
 ### B. Kebutuhan Opsional (Hanya untuk Fitur Tambahan)
 
