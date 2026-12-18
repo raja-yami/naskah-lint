@@ -1,4 +1,4 @@
-# Keterbatasan Sistem (`naskah-lint`)
+﻿# Keterbatasan Sistem (`naskah-lint`)
 
 Transparansi adalah bagian utama dari proyek ini. Berikut hal-hal yang secara mendasar berada di luar cakupan `naskah-lint`:
 
@@ -10,7 +10,7 @@ Transparansi adalah bagian utama dari proyek ini. Berikut hal-hal yang secara me
 
 ## Keterbatasan Verifikasi Pustaka Online (`BibVerifier`, v0.3)
 
-- **Entri tanpa DOI tidak diverifikasi secara bawaan.** Sejak v0.3 `--online` hanya mengirim DOI. Berbeda dengan v0.2, judul entri tanpa DOI **tidak** lagi dicari otomatis; run akan memuat satu catatan ringkas ("N entri tanpa DOI dilewati; jalankan dengan --title-search"). Entri itu hanya diperiksa bila hasilnya sudah ada di cache lokal (ruang kunci `ref2:`; hasil pencarian judul v0.2 tidak dipakai lagi karena ambangnya longgar dan bisa memuat kecocokan palsu).
+- **Entri tanpa DOI tidak diverifikasi secara bawaan.** Sejak v0.3 `--online` hanya mengirim DOI. Berbeda dengan v0.2, judul entri tanpa DOI **tidak** lagi dicari otomatis; run akan memuat satu catatan ringkas ("N entri tanpa DOI dilewati; jalankan dengan --title-search"). Entri itu selalu dilewati tanpa `--title-search`, baik online maupun offline, dan hasil pencarian judul yang sudah ada di cache tidak dibaca (hanya cache berbasis DOI yang dipakai). Cache title-search baru terbaca lagi bila `--title-search` aktif.
 - **`--title-search` sengaja konservatif.** Maksimal 25 pencarian per run, judul minimal 3 kata, kemiripan judul >= 90, wajib ada bukti tahun atau penulis yang cocok, dan penulis tidak boleh bertentangan. Akibatnya buku, laporan, skripsi/tesis, dan sumber non-DOI lain yang tidak terindeks (atau judulnya terurai tidak sempurna oleh parser) akan berstatus "tidak ada kecocokan kuat" (`BIB-001` `WARNING`), yang **bukan bukti sitasi fiktif**. Temuan dari jalur ini tidak pernah `ERROR`.
 - **Hasil negatif di-cache singkat.** `not_found` pencarian judul disimpan 1 hari (hasil DOI 7 hari), dan hanya bila Crossref dan OpenAlex sama-sama menjawab tanpa galat. Bila salah satu layanan gagal, dibatasi laju, atau dihentikan circuit breaker, entri dilaporkan `BIB-000` `INFO` ("tidak terverifikasi") dan tidak di-cache.
 - **DOI "tidak ditemukan" belum tentu salah.** Crossref dan OpenAlex tidak mencakup semua agensi DOI (mis. DataCite). Pesan `BIB-001` untuk DOI menyarankan pemeriksaan manual lewat `https://doi.org/<doi>`.

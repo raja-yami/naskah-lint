@@ -64,7 +64,9 @@ class VerificationResult:
     unverified: int = 0  # dihentikan breaker/anggaran (bagian dari network_errors)
     budget_skipped: int = 0
     title_searches: int = 0  # entri non-DOI yang benar-benar dicari (maks. max_title_searches)
-    title_search_skipped: int = 0  # non-DOI online tanpa --title-search dan tanpa cache
+    title_search_skipped: int = (
+        0  # non-DOI dilewati karena --title-search nonaktif (cache tidak dibaca)
+    )
     title_search_deferred: int = 0  # non-DOI ditunda karena anggaran pencarian judul habis
     title_search_no_title: int = 0  # non-DOI tanpa judul terurai (tidak bisa dicari)
 
@@ -443,6 +445,12 @@ class BibVerifier:
             authors=entry.authors,
             year=entry.year,
         )
+        if not entry.doi and not self.title_search:
+            # Entri non-DOI tanpa --title-search: jangan baca cache hasil title-search lama.
+            if not (not entry.title and len(entry.raw_text.strip()) < 15):
+                result.title_search_skipped += 1
+            return
+
         cached = self.cache.get_metadata(key)
         if cached is not None:
             result.cache_hits += 1
@@ -457,9 +465,6 @@ class BibVerifier:
             return
 
         if not entry.doi:
-            if not self.title_search:
-                result.title_search_skipped += 1  # tanpa jaringan; satu catatan di level run
-                return
             if not entry.title or not _title_is_searchable(entry.title):
                 result.title_search_no_title += 1
                 return

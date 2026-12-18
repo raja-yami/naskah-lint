@@ -158,17 +158,41 @@ def test_cache_key_namespace_ignores_v02_title_cache(tmp_path: Path) -> None:
     assert result.issues == [] and net.requests == [] and result.cache_hits == 0
 
 
-def test_default_reads_valid_cache_from_previous_title_search_run(tmp_path: Path) -> None:
+def test_default_ignores_cache_from_previous_title_search_run(tmp_path: Path) -> None:
+    """Regresi: cache title-search lama tidak boleh dibaca saat --title-search mati."""
     net = Net(crossref_items=[_crossref_item(year=2021)])
     verifier = _verifier(tmp_path, net, title_search=True)
     first = verifier.verify_with_result([_entry()], online=True)
     assert [i.rule_id for i in first.issues] == ["BIB-002"]
     before = len(net.requests)
-    second = BibVerifier(cache=verifier.cache, client=verifier._client, min_interval=0.0)
-    again = second.verify_with_result([_entry()], online=True)
-    assert len(net.requests) == before  # tanpa jaringan: dibaca dari cache
-    assert [i.rule_id for i in again.issues] == ["BIB-002"]
-    assert again.cache_hits == 1
+
+    for online in (True, False):
+        off = BibVerifier(cache=verifier.cache, client=verifier._client, min_interval=0.0)
+        assert off.title_search is False
+        again = off.verify_with_result([_entry()], online=online)
+        assert len(net.requests) == before  # tanpa jaringan
+        assert again.issues == []
+        assert again.cache_hits == 0 and again.checked_count == 0
+        assert again.title_search_skipped == 1
+
+    # title_search=True kembali boleh memakai cache tanpa jaringan.
+    on = BibVerifier(
+        cache=verifier.cache, client=verifier._client, min_interval=0.0, title_search=True
+    )
+    cached = on.verify_with_result([_entry()], online=False)
+    assert [i.rule_id for i in cached.issues] == ["BIB-002"] and cached.cache_hits == 1
+    assert len(net.requests) == before
+
+
+def test_default_offline_still_reads_doi_cache(tmp_path: Path) -> None:
+    entry = _entry(doi="10.1000/found")
+    cache = LocalCache(db_path=tmp_path / "c.sqlite3")
+    key = build_metadata_cache_key(doi=entry.doi, title=entry.title, authors=entry.authors)
+    cache.set_metadata(
+        key, {"status": "found", "source": "crossref", "title": "Judul Lain", "year": 1990}
+    )
+    result = BibVerifier(cache=cache).verify_with_result([entry], online=False)
+    assert result.cache_hits == 1 and result.checked_count == 1
 
 
 # ---- --title-search aktif ----------------------------------------------------------------
@@ -275,9 +299,11 @@ def test_not_found_is_cached_with_short_ttl_only_when_both_services_answer(
     horizon = _expiry_horizon(tmp_path / "c.sqlite3", "ref2:")
     assert horizon <= TITLE_NOT_FOUND_TTL_SECONDS + 5
     assert TITLE_NOT_FOUND_TTL_SECONDS < DEFAULT_TTL_SECONDS
-    # run berikutnya, bahkan tanpa --title-search, memakai cache negatif tanpa jaringan
+    # run berikutnya dengan --title-search memakai cache negatif tanpa jaringan
     n_before = len(net.requests)
-    again = BibVerifier(cache=verifier.cache, client=verifier._client, min_interval=0.0)
+    again = BibVerifier(
+        cache=verifier.cache, client=verifier._client, min_interval=0.0, title_search=True
+    )
     second = again.verify_with_result([_entry()], online=True)
     assert len(net.requests) == n_before and second.cache_hits == 1
 
@@ -348,7 +374,7 @@ def test_cached_found_payload_for_non_doi_is_capped_at_warning(tmp_path: Path) -
             "year": 1990,
         },
     )
-    verifier = BibVerifier(cache=cache, min_interval=0.0)
+    verifier = BibVerifier(cache=cache, min_interval=0.0, title_search=True)
     result = verifier.verify_with_result([entry], online=False)
     assert result.issues and all(_rank(i.severity) <= 1 for i in result.issues)
 

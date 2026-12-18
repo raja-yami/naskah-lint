@@ -1,4 +1,4 @@
-# `naskah-lint`
+﻿# `naskah-lint`
 
 **Linter kualitas tulisan akademik & alat verifikasi referensi lokal (*local-first*, open-source) untuk mahasiswa Indonesia (dukungan Bahasa Indonesia & Inggris).**
 
@@ -187,7 +187,7 @@ naskah-lint check draf_anda.docx --profile skripsi --html laporan_audit.html --j
 
 Yang dikirim ke jaringan: DOI entri daftar pustaka (verifikasi `BibVerifier`); judul, nama penulis, dan tahun **hanya** untuk entri tanpa DOI dan **hanya bila Anda menambahkan `--title-search`**, serta DOI/OpenAlex ID untuk pengambilan abstrak (`AbstractFetcher`, dipakai `GROUND-002`). Yang **tidak pernah** dikirim: teks paragraf, kalimat, atau berkas naskah Anda.
 
-**Entri tanpa DOI dan `--title-search` (v0.3, opt-in).** *Perubahan perilaku dibanding v0.2:* di v0.2 `--online` otomatis mencari judul entri tanpa DOI; sejak v0.3 `--online` **tidak lagi** mengirim entri tanpa DOI ke jaringan. Entri itu hanya dibaca dari cache lokal (ruang kunci cache baru `ref2:`, sehingga hasil pencarian judul v0.2 yang longgar tidak ikut terbaca). Entri tanpa DOI yang tidak ada di cache dirangkum dalam **satu catatan** (`N entri tanpa DOI dilewati ...`), bukan satu temuan per entri. Tambahkan `--title-search` (di `check` dan `verify-refs`, butuh `--online`) untuk mencari judulnya pada run itu saja; profil YAML tidak diubah.
+**Entri tanpa DOI dan `--title-search` (v0.3, opt-in).** *Perubahan perilaku dibanding v0.2:* di v0.2 `--online` otomatis mencari judul entri tanpa DOI; sejak v0.3 `--online` **tidak lagi** mengirim entri tanpa DOI ke jaringan. Entri itu dilewati sepenuhnya, termasuk di mode offline: tanpa `--title-search`, hasil pencarian judul yang pernah tersimpan di cache **tidak dibaca** (hanya cache berbasis DOI yang dipakai). Entri tanpa DOI yang dilewati dirangkum dalam **satu catatan** (`N entri tanpa DOI dilewati ...`), bukan satu temuan per entri. Tambahkan `--title-search` (di `check` dan `verify-refs`, butuh `--online`) untuk mencari judulnya pada run itu saja; profil YAML tidak diubah.
 
 Aturan `--title-search`: maksimal 25 pencarian per run (anggaran terpisah dari anggaran 300 permintaan; ubah lewat `thresholds.title_search_max_searches` di profil); judul entri harus terbaca dan minimal 3 kata; kandidat harus punya kemiripan judul >= 90 **dan** bukti pendukung (tahun sama atau nama belakang penulis cocok), serta penulis tidak boleh bertentangan. Kandidat lemah, judul yang meleset jauh, atau nama jurnal ditolak tanpa memicu `BIB-002`/`BIB-003`/`BIB-004`, dan hasilnya dilaporkan sebagai `BIB-001` `WARNING` ("tidak ada kecocokan kuat"). Temuan dari jalur ini **tidak pernah `ERROR`** (paling tinggi `WARNING`). Hasil `not_found` di-cache hanya bila Crossref **dan** OpenAlex sama-sama menjawab tanpa galat, dengan TTL 1 hari (hasil DOI: 7 hari).
 
