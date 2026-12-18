@@ -128,3 +128,11 @@ Kedua pemeriksaan bersifat heuristik. Temuannya adalah petunjuk untuk ditinjau, 
 - **Hint bahasa klaim di harness berasal dari `item.pair` (oracle).** Di `scripts/eval_retrieval.py`, `ClaimCandidate.lang` diisi dari sisi klaim pada `item.pair` (`claim_lang_hint`), sedangkan pipeline nyata memakai bahasa naskah dari parser (`Document.language`). Karena itu harness tidak mengukur kasus klaim berbahasa lain pada naskah campuran.
 - **Angka `recorded` dari 13 terjemahan pada gold pengguna adalah batas atas (*upper bound*).** Terjemahan kueri pada berkas pengguna tersebut ditulis sambil melihat gold; jangan dipakai sebagai bukti tunggal untuk memutuskan perlunya penerjemah kueri berbasis LLM.
 - **Saran anchor di harness mencocokkan per potongan.** `anchor_nearest` menilai `fuzz.partial_ratio` pada setiap potongan tunggal, sehingga bisa melewatkan atau memberi skor lebih rendah bagi anchor yang melintasi batas dua potongan.
+
+## Keterbatasan Penerjemah Kueri LLM (`claim_translate`, v0.4 Fase 2c)
+
+- **Kualitas terjemahan model lokal kecil belum terukur.** Terjemahan kueri buatan manusia pada gold adalah target, bukan jaminan kinerja model lokal berukuran kecil.
+- **Cache menyimpan kueri turunan.** `SemanticCache` menyimpan kueri kata kunci hasil terjemahan per hash klaim, bukan teks klaim utuh; karena kueri itu tetap merupakan turunan isi naskah, berkas `semantic*.sqlite` adalah data lokal pengguna yang tidak boleh dibagikan.
+- **Kebijakan endpoint berada di luar modul penerjemah.** Klaim hanya dikirim ke endpoint loopback kecuali pengguna secara eksplisit mengizinkan endpoint remote; penegakan kebijakan ini adalah urusan klien LLM/CLI Fase 3, bukan `claim_translate.py`.
+- **Validasi bahasa dan cek salin bersifat heuristik.** Detektor kata fungsi lemah untuk daftar kata kunci (sering menghasilkan `"auto"`), sedangkan cek salin dirancang untuk menangkap model yang sekadar mengulang klaim; istilah teknis yang sama di dua bahasa dapat memicu penolakan keliru atau tetap lolos.
+- **Aturan held-out untuk penyetelan prompt.** Enam butir gold baru (`hayes-03`, `savolainen-03`, `savolainen-04`, `fafurida-01..03`) tidak boleh dipakai untuk menyetel prompt, dan setiap perubahan teks prompt atau skema keluaran wajib menaikkan `PROMPT_VERSION`.
