@@ -110,3 +110,10 @@ Kedua pemeriksaan bersifat heuristik. Temuannya adalah petunjuk untuk ditinjau, 
 ## Keterbatasan Triase Klaim (`claim_triage`, v0.4 Fase 2a)
 
 - **Triase memakai heuristik leksikal ID+EN, bukan penilaian semantik.** Skor berasal dari angka, penanda kausal/universal/komparatif/hedging, dan pembuangan kalimat dominan kutipan, hanya nama penulis, atau definisi murni; klaim yang penting tetapi tanpa penanda itu bisa berskor rendah. Klaim di atas `claim_auditor_max_claims` (bawaan 40) tidak diperiksa dan dicatat sebagai tidak terpilih. Modul ini masih blok bangun internal yang belum terhubung ke CLI/pipeline; `--semantic` belum diimplementasikan.
+
+## Keterbatasan Retriever Leksikal (`claim_retrieval`, v0.4 Fase 2b)
+
+- **Retrieval lintas bahasa tanpa penerjemah hanya mengandalkan angka, akronim, dan nama diri.** Tanpa token netral hasilnya `empty`/`cross_lingual_no_query`; penerjemah kueri berbasis LLM belum ada (hanya antarmuka `QueryTranslator`).
+- **Deteksi back matter bersifat heuristik.** Jangkar dicari dari judul di awal baris; PDF tanpa newline di dalam potongan memakai kerapatan pola referensi sebagai cadangan, yang bisa meleset pada prosa padat sitasi atau daftar pustaka berformat tak lazim.
+- **BM25 memori menghitung skor seluruh korpus per panggilan** (jalur tanpa FTS5), sehingga lambat pada korpus besar.
+- **Parameter bawaan belum dikalibrasi pada gold nyata** (penalti, ambang kerapatan, gerbang relevansi). Modul ini blok bangun internal yang belum terhubung ke CLI/pipeline; `--semantic` belum diimplementasikan.

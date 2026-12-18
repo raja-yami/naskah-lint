@@ -1,0 +1,411 @@
+"""Retriever leksikal untuk klaim (``claim_retrieval``).
+
+Fase 2b v0.4: blok bangun internal, belum terhubung ke CLI/pipeline; tidak ada LLM dan tidak
+ada vonis. Parameter default adalah nilai awal yang akan dikalibrasi.
+
+``LexicalRetriever`` mengambil bukti dari PDF sumber (``RefsIndex``) untuk satu klaim:
+kueri dari penanda netral bahasa (angka, akronim, nama diri) dan istilah konten, fusi peringkat
+RRF, gerbang relevansi, serta penalti peringkat untuk potongan back matter / mirip daftar
+pustaka. Status hasil hanya ``ok``/``empty``/``error``.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Literal, Protocol
+
+from naskah_lint.analyzers.abstract_grounding import excluded_name_words, neutral_markers
+from naskah_lint.analyzers.claim_triage import ClaimCandidate
+from naskah_lint.analyzers.similarity import merge_chunk_texts
+from naskah_lint.langdetect import AUTO, detect_language
+from naskah_lint.storage.refs_index import ChunkHit, RefsIndex, StoredChunk
+from naskah_lint.textutils import normalize_ws, search_tokens
+
+_PAREN_CITE = re.compile(r"\([^()]*\d{4}[^()]*\)")
+_NUM_CITE = re.compile(r"\[\d[\d,\s\-]*\]")
+_NUMERIC = re.compile(r"^\d[\d.,]*$")
+_DECIMAL = re.compile(r"^(\d+)([.,])(\d+)$")
+_INTEGER = re.compile(r"^\d+$")
+
+_STOPWORDS: frozenset[str] = frozenset(
+    {
+        # Indonesia
+        "yang", "dan", "dari", "untuk", "dengan", "pada", "adalah", "ini", "itu", "tidak",
+        "dalam", "atau", "akan", "juga", "oleh", "sebagai", "karena", "dapat", "bahwa", "serta",
+        "telah", "para", "antara", "lebih", "sudah", "saat", "sehingga", "terhadap", "tersebut",
+        "merupakan", "dilakukan", "menjadi", "masih", "bagi", "hanya", "setiap",
+        "secara", "sangat", "banyak", "beberapa", "namun", "tetapi", "ketika", "setelah",
+        "sebelum", "melalui", "yaitu", "yakni", "seperti", "maka", "lain",
+        # English
+        "that", "this", "with", "from", "have", "been", "were", "which", "their", "these",
+        "those", "than", "also", "such", "between", "into", "when", "where", "while", "there",
+        "about", "more", "most", "some", "other", "only", "both", "each", "will", "would",
+        "could", "should", "being", "they", "them", "then", "what", "who", "whom", "does",
+        "your", "over", "under", "after", "before", "because", "however", "although",
+    }
+)  # fmt: skip
+
+_BACK_TITLE = (
+    r"references|bibliography|daftar\s+pustaka|daftar\s+rujukan|acknowledg(?:e?ments?)|"
+    r"ucapan\s+terima\s+kasih|credit\s+authorship\s+contribution\s+statement|"
+    r"declaration\s+of\s+competing\s+interests?|declaration\s+of\s+interests?|"
+    r"conflicts?\s+of\s+interests?|funding|data\s+availability(?:\s+statement)?|"
+    r"lampiran|appendices|appendix"
+)
+_BACK_HEADING = re.compile(
+    r"^[ \t]*(?:(?:\d{1,2}\.?|[IVX]{1,4}\.)[ \t]*)?(?:" + _BACK_TITLE + r")\b(?P<rest>.*)$",
+    re.IGNORECASE,
+)
+_REF_PATTERNS = re.compile(
+    r"doi\.org|doi:|(?:19|20)\d\d[a-z]?[).,]|et al\.|\bpp\.|\bvol\.",
+    re.IGNORECASE,
+)
+
+Flag = Literal["back_matter", "reference_like"]
+_MAX_CHUNK_CACHE = 16
+
+
+@dataclass(frozen=True)
+class Evidence:
+    """Satu bukti: jendela teks di sekitar potongan yang cocok, dengan skor setelah penalti."""
+
+    doc_id: int
+    chunk_id: int
+    ord: int
+    path: str
+    page_start: int | None
+    page_end: int | None
+    text: str
+    score: float
+    flags: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class RetrievalResult:
+    """Hasil pengambilan bukti. ``reason`` kosong bila ``status == "ok"``."""
+
+    status: Literal["ok", "empty", "error"]
+    reason: str
+    evidence: tuple[Evidence, ...]
+    queries: tuple[str, ...]
+    warnings: tuple[str, ...]
+
+
+class Retriever(Protocol):
+    """Antarmuka pengambil bukti."""
+
+    name: str
+
+    def retrieve(
+        self, claim: ClaimCandidate, doc_ids: Sequence[int], *, top_k: int
+    ) -> RetrievalResult:
+        """Ambil bukti untuk ``claim`` dari dokumen ``doc_ids``."""
+        ...
+
+
+class QueryTranslator(Protocol):
+    """Penerjemah kueri untuk kasus lintas bahasa (belum ada implementasi)."""
+
+    def translate(self, text: str, target_lang: str) -> str | None:
+        """Terjemahkan ``text`` ke ``target_lang``; ``None``/kosong bila tidak bisa."""
+        ...
+
+
+def rrf_fuse(rankings: Sequence[Sequence[int]], *, k: int = 60) -> dict[int, float]:
+    """Reciprocal Rank Fusion: skor = jumlah ``1/(k + peringkat_berbasis_1)`` per daftar."""
+    scores: dict[int, float] = {}
+    for ranking in rankings:
+        for position, chunk_id in enumerate(ranking, start=1):
+            scores[chunk_id] = scores.get(chunk_id, 0.0) + 1.0 / (k + position)
+    return scores
+
+
+def query_number_variants(raw: str) -> tuple[str, ...]:
+    """Varian penulisan angka: pemisah desimal titik/koma dan pemisah ribuan (bilangan >= 1000)."""
+    variants: list[str] = [raw]
+    decimal = _DECIMAL.match(raw)
+    if decimal:
+        other = "." if decimal.group(2) == "," else ","
+        variants.append(f"{decimal.group(1)}{other}{decimal.group(3)}")
+    elif _INTEGER.match(raw) and int(raw) >= 1000:
+        dotted = f"{int(raw):,}".replace(",", ".")
+        variants.extend([dotted, f"{int(raw):,}"])
+    return tuple(dict.fromkeys(variants))
+
+
+def reference_density(text: str) -> float:
+    """Jumlah pola referensi per 1000 karakter (DOI, tahun, ``et al.``, ``pp.``, ``vol.``)."""
+    if not text:
+        return 0.0
+    return len(_REF_PATTERNS.findall(text)) * 1000.0 / len(text)
+
+
+def find_back_matter_anchor(chunks: Sequence[StoredChunk], *, min_fraction: float) -> int | None:
+    """``ord`` potongan pertama (di/setelah ``min_fraction`` dokumen) dengan judul back matter.
+
+    Judul harus di awal baris (potongan tanpa newline tidak menghasilkan anchor); sisa baris
+    paling banyak 40 karakter atau judul seluruhnya huruf kapital.
+    """
+    total = len(chunks)
+    for index, chunk in enumerate(chunks):
+        if index < min_fraction * total or "\n" not in chunk.text:
+            continue
+        for line in chunk.text.split("\n"):
+            match = _BACK_HEADING.match(line)
+            if match is None:
+                continue
+            rest = match.group("rest").strip()
+            stripped = line.strip()
+            all_caps = stripped.upper() == stripped and any(c.isalpha() for c in stripped)
+            if len(rest) <= 40 or all_caps:
+                return chunk.ord
+    return None
+
+
+def _strip_citations(text: str) -> tuple[str, set[str]]:
+    """Hapus sitasi; kembalikan teks bersih dan kata-kata nama di dalam sitasi kurung."""
+    names: set[str] = set()
+    for match in _PAREN_CITE.finditer(text):
+        names.update(excluded_name_words({match.group(0).strip("()")}))
+    cleaned = _NUM_CITE.sub(" ", _PAREN_CITE.sub(" ", text))
+    return normalize_ws(cleaned), names
+
+
+def _content_terms(text: str, limit: int) -> list[str]:
+    seen: dict[str, None] = {}
+    for token in search_tokens(text):
+        if len(token) < 4 or token in _STOPWORDS or _NUMERIC.match(token):
+            continue
+        seen.setdefault(token, None)
+        if len(seen) >= limit:
+            break
+    return list(seen)
+
+
+class LexicalRetriever:
+    """Retriever leksikal 100% lokal di atas ``RefsIndex`` (tanpa LLM, tanpa vonis).
+
+    Default parameter adalah nilai awal yang akan dikalibrasi: ``back_matter_penalty=0.3``,
+    ``anchor_min_fraction=0.4``, ``rrf_k=60``, ``candidate_multiplier=3``, ``window_radius=1``,
+    ``max_window_chars=4000``, ``min_content_overlap=2``, ``ref_density_threshold=6.0`` (pola
+    per 1000 karakter), ``max_content_terms=24``, ``doc_lang_sample_chars=6000``.
+    """
+
+    name = "lexical"
+
+    def __init__(
+        self,
+        index: RefsIndex,
+        *,
+        translator: QueryTranslator | None = None,
+        back_matter_penalty: float = 0.3,
+        anchor_min_fraction: float = 0.4,
+        rrf_k: int = 60,
+        candidate_multiplier: int = 3,
+        window_radius: int = 1,
+        max_window_chars: int = 4000,
+        min_content_overlap: int = 2,
+        ref_density_threshold: float = 6.0,
+        max_content_terms: int = 24,
+        doc_lang_sample_chars: int = 6000,
+        use_anchor: bool = True,
+    ) -> None:
+        if not 0.0 <= back_matter_penalty <= 1.0:
+            raise ValueError("back_matter_penalty harus berada di antara 0.0 dan 1.0")
+        self.index = index
+        self.translator = translator
+        self.back_matter_penalty = back_matter_penalty
+        self.anchor_min_fraction = anchor_min_fraction
+        self.rrf_k = rrf_k
+        self.candidate_multiplier = candidate_multiplier
+        self.window_radius = window_radius
+        self.max_window_chars = max_window_chars
+        self.min_content_overlap = min_content_overlap
+        self.ref_density_threshold = ref_density_threshold
+        self.max_content_terms = max_content_terms
+        self.doc_lang_sample_chars = doc_lang_sample_chars
+        self.use_anchor = use_anchor
+        self._front: dict[int, list[tuple[str, str]]] | None = None
+        self._doc_lang: dict[int, str] = {}
+        self._chunk_cache: dict[int, list[StoredChunk]] = {}
+
+    # ---- bantuan internal ------------------------------------------------------------------
+    def _doc_language(self, doc_id: int) -> str:
+        if doc_id not in self._doc_lang:
+            if self._front is None:
+                self._front = self.index.front_matter(max_page=3)
+            joined = " ".join(text for text, _ in self._front.get(doc_id, []))
+            sample = joined[: self.doc_lang_sample_chars]
+            self._doc_lang[doc_id] = detect_language(sample, min_words=20)
+        return self._doc_lang[doc_id]
+
+    def _chunks(self, doc_id: int) -> list[StoredChunk]:
+        cached = self._chunk_cache.get(doc_id)
+        if cached is None:
+            cached = self.index.chunks_for_doc(doc_id)
+            if len(self._chunk_cache) >= _MAX_CHUNK_CACHE:
+                self._chunk_cache.pop(next(iter(self._chunk_cache)))
+            self._chunk_cache[doc_id] = cached
+        return cached
+
+    def _flags(self, doc_id: int) -> tuple[int | None, dict[int, Flag]]:
+        chunks = self._chunks(doc_id)
+        anchor = (
+            find_back_matter_anchor(chunks, min_fraction=self.anchor_min_fraction)
+            if self.use_anchor
+            else None
+        )
+        flags: dict[int, Flag] = {}
+        for chunk in chunks:
+            if anchor is not None:
+                if chunk.ord >= anchor:
+                    flags[chunk.chunk_id] = "back_matter"
+            elif reference_density(chunk.text) >= self.ref_density_threshold:
+                flags[chunk.chunk_id] = "reference_like"
+        return anchor, flags
+
+    def _window(self, hit: ChunkHit) -> tuple[str, int | None, int | None]:
+        window = self.index.chunk_window(hit.doc_id, hit.ord, radius=self.window_radius)
+        if not window:
+            return hit.text[: self.max_window_chars], hit.page_start, hit.page_end
+        text = merge_chunk_texts(window)[: self.max_window_chars]
+        starts = [c.page_start for c in window if c.page_start is not None]
+        ends = [c.page_end for c in window if c.page_end is not None]
+        return text, (min(starts) if starts else None), (max(ends) if ends else None)
+
+    # ---- API publik ------------------------------------------------------------------------
+    def retrieve(
+        self, claim: ClaimCandidate, doc_ids: Sequence[int], *, top_k: int
+    ) -> RetrievalResult:
+        """Ambil hingga ``top_k`` bukti per dokumen; tidak pernah melempar karena galat indeks."""
+        if not doc_ids:
+            return RetrievalResult("empty", "no_sources", (), (), ())
+        warnings: list[str] = []
+        queries: list[str] = []
+        try:
+            return self._retrieve(claim, sorted(set(doc_ids)), top_k, queries, warnings)
+        except Exception as exc:  # galat indeks tidak boleh keluar sebagai exception
+            warnings.append(f"index_error: {type(exc).__name__}: {exc}")
+            return RetrievalResult(
+                "error", "index_error", (), tuple(dict.fromkeys(queries)), tuple(warnings)
+            )
+
+    def _retrieve(
+        self,
+        claim: ClaimCandidate,
+        doc_ids: list[int],
+        top_k: int,
+        queries: list[str],
+        warnings: list[str],
+    ) -> RetrievalResult:
+        stripped, cite_names = _strip_citations(claim.text)
+        claim_lang = detect_language(stripped, min_words=4)
+
+        neutral: list[str] = []
+        for marker in sorted(neutral_markers(stripped, cite_names)):
+            kind, _, value = marker.partition(":")
+            if kind == "num":
+                neutral.extend(query_number_variants(value))
+            elif kind == "acr":
+                neutral.append(value)
+            elif kind == "name":
+                neutral.extend(search_tokens(value))
+        neutral = list(dict.fromkeys(neutral))
+        content = _content_terms(stripped, self.max_content_terms)
+
+        translations: dict[str, list[str]] = {}
+        # per dokumen: (daftar kueri, istilah konten untuk gerbang)
+        plans: dict[int, tuple[list[str], list[str]]] = {}
+        cross_seen = False
+        for doc_id in doc_ids:
+            doc_lang = self._doc_language(doc_id)
+            cross = AUTO not in (claim_lang, doc_lang) and claim_lang != doc_lang
+            if not cross:
+                parts = neutral + [t for t in content if t not in neutral]
+                plans[doc_id] = ([" ".join(parts)] if parts else [], content)
+                continue
+            cross_seen = True
+            if doc_lang not in translations:
+                translations[doc_lang] = self._translate(stripped, doc_lang, warnings)
+            terms = translations[doc_lang]
+            doc_queries = [q for q in (" ".join(neutral), " ".join(terms)) if q]
+            plans[doc_id] = (list(dict.fromkeys(doc_queries)), terms)
+
+        for doc_queries, _ in plans.values():
+            queries.extend(doc_queries)
+        if not any(doc_queries for doc_queries, _ in plans.values()):
+            reason = "cross_lingual_no_query" if cross_seen else "no_hits"
+            return RetrievalResult("empty", reason, (), (), tuple(warnings))
+
+        neutral_set = set(neutral)
+        any_hit = False
+        evidence: list[Evidence] = []
+        for doc_id in doc_ids:
+            doc_queries, terms = plans[doc_id]
+            if not doc_queries:
+                continue
+            limit = self.candidate_multiplier * top_k
+            rankings: list[list[int]] = []
+            hits: dict[int, ChunkHit] = {}
+            for query in doc_queries:
+                found = self.index.search(query, limit=limit, doc_ids=[doc_id])
+                rankings.append([h.chunk_id for h in found])
+                for hit in found:
+                    hits.setdefault(hit.chunk_id, hit)
+            if not hits:
+                continue
+            any_hit = True
+            fused = rrf_fuse(rankings, k=self.rrf_k)
+            term_set = set(terms)
+            passed = []
+            for chunk_id, hit in hits.items():
+                tokens = set(search_tokens(hit.text))
+                if tokens & neutral_set or len(tokens & term_set) >= self.min_content_overlap:
+                    passed.append(chunk_id)
+            if not passed:
+                continue
+            _, flags = self._flags(doc_id)
+            scored: list[tuple[float, int]] = []
+            for chunk_id in passed:
+                penalty = self.back_matter_penalty if chunk_id in flags else 1.0
+                scored.append((fused[chunk_id] * penalty, chunk_id))
+            scored.sort(key=lambda item: (-item[0], item[1]))
+            for score, chunk_id in scored[:top_k]:
+                hit = hits[chunk_id]
+                text, page_start, page_end = self._window(hit)
+                flag = flags.get(chunk_id)
+                evidence.append(
+                    Evidence(
+                        doc_id=doc_id,
+                        chunk_id=chunk_id,
+                        ord=hit.ord,
+                        path=hit.path,
+                        page_start=page_start,
+                        page_end=page_end,
+                        text=text,
+                        score=score,
+                        flags=(flag,) if flag else (),
+                    )
+                )
+
+        unique_queries = tuple(dict.fromkeys(queries))
+        if not any_hit:
+            return RetrievalResult("empty", "no_hits", (), unique_queries, tuple(warnings))
+        if not evidence:
+            return RetrievalResult("empty", "below_relevance", (), unique_queries, tuple(warnings))
+        return RetrievalResult("ok", "", tuple(evidence), unique_queries, tuple(warnings))
+
+    def _translate(self, text: str, target_lang: str, warnings: list[str]) -> list[str]:
+        if self.translator is None:
+            return []
+        try:
+            translated = self.translator.translate(text, target_lang)
+        except Exception as exc:  # penerjemah gagal: lanjut dengan kueri netral
+            warnings.append(f"translator_error: {type(exc).__name__}: {exc}")
+            return []
+        if not translated or not translated.strip():
+            return []
+        tokens = [t for t in search_tokens(translated) if t not in _STOPWORDS]
+        return list(dict.fromkeys(tokens))[: self.max_content_terms]
