@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from dataclasses import dataclass
 
-from naskah_lint.models.schemas import Document, Paragraph, SourceLocation
+from naskah_lint.models.schemas import Citation, Document, Paragraph, SourceLocation
+from naskah_lint.textutils import normalize_ws, sentence_spans
 
 
 def compile_section_patterns(patterns: Iterable[str]) -> list[re.Pattern[str]]:
@@ -59,3 +61,74 @@ def paragraph_location(document: Document, paragraph: Paragraph) -> SourceLocati
         line_number=document.paragraph_line(paragraph.index) if source else None,
         page_number=paragraph.page_number,
     )
+
+
+@dataclass(frozen=True)
+class CitedSentence:
+    """Satu kalimat prosa yang bersitasi, dengan kunci sitasinya (urutan kemunculan, unik)."""
+
+    paragraph: Paragraph
+    start: int
+    end: int
+    text: str
+    masked: str
+    keys: tuple[str, ...]
+
+
+def _keys_between(citations: list[Citation], start: int, end: int) -> list[str]:
+    keys: list[str] = []
+    for citation in citations:
+        offset = citation.location.char_offset if citation.location else None
+        if offset is not None and start <= offset < end and citation.citation_key:
+            keys.append(citation.citation_key)
+    return keys
+
+
+def cited_sentences(document: Document, *, footnote_fallback: bool = False) -> list[CitedSentence]:
+    """Kalimat prosa bersitasi dalam urutan dokumen (tanpa heading, daftar pustaka, blockquote).
+
+    Isi kutipan langsung ditopeng sebelum kalimat dipecah (pola sama dengan
+    ``SourceGroundingAnalyzer``). Kunci sitasi non-footnote dipetakan lewat ``char_offset``.
+    Dengan ``footnote_fallback=True``, kalimat tanpa kunci memakai kunci footnote paragraf itu
+    bila paragraf punya tepat satu kunci footnote unik.
+    """
+    from naskah_lint.analyzers.source_grounding import mask_quotes  # hindari impor melingkar
+
+    inline: dict[int, list[Citation]] = {}
+    footnote: dict[int, list[str]] = {}
+    for citation in document.in_text_citations:
+        location = citation.location
+        if not citation.citation_key or location is None or location.paragraph_index is None:
+            continue
+        if citation.from_footnote:
+            footnote.setdefault(location.paragraph_index, []).append(citation.citation_key)
+        else:
+            inline.setdefault(location.paragraph_index, []).append(citation)
+    bibliography = document.bibliography_paragraph_indices()
+    result: list[CitedSentence] = []
+    for paragraph in document.paragraphs:
+        if paragraph.is_heading or paragraph.is_quote or paragraph.index in bibliography:
+            continue
+        own = inline.get(paragraph.index, [])
+        fallback_keys = list(dict.fromkeys(footnote.get(paragraph.index, [])))
+        use_fallback = footnote_fallback and len(fallback_keys) == 1
+        if not own and not use_fallback:
+            continue
+        masked, _quotes = mask_quotes(paragraph.text)
+        for start, end in sentence_spans(masked):
+            keys = list(dict.fromkeys(_keys_between(own, start, end)))
+            if not keys and use_fallback:
+                keys = fallback_keys
+            if not keys:
+                continue
+            result.append(
+                CitedSentence(
+                    paragraph=paragraph,
+                    start=start,
+                    end=end,
+                    text=normalize_ws(paragraph.text[start:end]),
+                    masked=masked[start:end],
+                    keys=tuple(keys),
+                )
+            )
+    return result

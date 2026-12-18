@@ -1,4 +1,4 @@
-﻿# Keterbatasan Sistem (`naskah-lint`)
+# Keterbatasan Sistem (`naskah-lint`)
 
 Transparansi adalah bagian utama dari proyek ini. Berikut hal-hal yang secara mendasar berada di luar cakupan `naskah-lint`:
 
@@ -106,3 +106,7 @@ Kedua pemeriksaan bersifat heuristik. Temuannya adalah petunjuk untuk ditinjau, 
 - **Pembuangan legenda di `SIM-001` memotong sampai akhir paragraf.** Bila label `Keterangan:`/`Sumber:`/`Catatan:` berada di awal kalimat di tengah paragraf (umum pada PDF yang menyatukan legenda dengan teks berikutnya), seluruh teks sesudahnya ikut tidak dibandingkan. Label di tengah kalimat tidak dipotong.
 - **`SIM-001` membandingkan teks yang hampir identik, bukan parafrase.** Pengulangan makna dengan susunan kata berbeda tidak terdeteksi. Pengulangan yang sah, misalnya prosedur antar percobaan di luar profil `laporan_praktikum`, kalimat templat panjang, atau rumusan masalah yang dikutip ulang di Kesimpulan, dapat tertandai atau, bila berada di bagian yang dikecualikan, terlewat.
 - **Pola hanya mencakup frasa umum.** Pola di `grounding_signals.yaml` tidak lengkap untuk setiap bidang ilmu dan gaya penulisan; kontribusi pola baru disambut (lihat [writing-rules.md](writing-rules.md)).
+
+## Keterbatasan Triase Klaim (`claim_triage`, v0.4 Fase 2a)
+
+- **Triase memakai heuristik leksikal ID+EN, bukan penilaian semantik.** Skor berasal dari angka, penanda kausal/universal/komparatif/hedging, dan pembuangan kalimat dominan kutipan, hanya nama penulis, atau definisi murni; klaim yang penting tetapi tanpa penanda itu bisa berskor rendah. Klaim di atas `claim_auditor_max_claims` (bawaan 40) tidak diperiksa dan dicatat sebagai tidak terpilih. Modul ini masih blok bangun internal yang belum terhubung ke CLI/pipeline; `--semantic` belum diimplementasikan.
