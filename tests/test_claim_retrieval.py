@@ -13,9 +13,11 @@ import pytest
 from naskah_lint.analyzers.claim_retrieval import (
     LexicalRetriever,
     RetrievalResult,
+    _content_terms,
     _key_names,
     _narrative_names,
     find_back_matter_anchor,
+    find_back_matter_heading,
     query_number_variants,
     reference_density,
     rrf_fuse,
@@ -580,3 +582,42 @@ def test_mixed_language_multi_document(tmp_path: Path) -> None:
     assert "bioetanol" in lexical
     by_doc = {e.doc_id for e in result.evidence}
     assert by_doc == {id_doc, en_doc}
+
+
+# ---- 20. nama penulis bukan istilah konten (A1) -----------------------------------------------
+def test_content_terms_exclude() -> None:
+    text = "Sari menemukan dampak intervensi gizi"
+    assert "sari" in _content_terms(text, 24)
+    assert "sari" not in _content_terms(text, 24, frozenset({"sari"}))
+    assert "intervensi" in _content_terms(text, 24, frozenset({"sari"}))
+
+
+def test_author_name_not_counted_toward_relevance_gate(tmp_path: Path) -> None:
+    name_term = " ".join(
+        ["Sari Dewi Lestari intervensi Fakultas Teknik Universitas Nusantara"] * 12
+    )
+    good = "Dampak intervensi gizi pada anak balita terlihat nyata dalam kajian lapangan di desa."
+    pages = [[ID_FRONT], [name_term]] + [[big_filler(i)] for i in range(3)] + [[good]]
+    index = build_index(tmp_path, {"a.pdf": pages})
+    did = doc_id_of(index, "a.pdf")
+    name_ords = {c.ord for c in index.chunks_for_doc(did) if "Sari Dewi" in c.text}
+    good_ords = {c.ord for c in index.chunks_for_doc(did) if "Dampak intervensi" in c.text}
+    assert name_ords and len(good_ords) == 1
+    claim = make_claim("Hasil penelitian Sari (2020) menunjukkan dampak intervensi gizi")
+    result = LexicalRetriever(index).retrieve(claim, [did], top_k=5)
+    assert result.status == "ok"
+    ords = {e.ord for e in result.evidence}
+    assert good_ords <= ords
+    assert not name_ords & ords
+
+
+# ---- 21. find_back_matter_heading (A2) ----------------------------------------------------------
+def test_back_matter_heading_returns_ord_and_line() -> None:
+    chunks = _chunks_with("Akhir pembahasan.\n5. DAFTAR PUSTAKA\nSmith, J. (2020).")
+    assert find_back_matter_heading(chunks, min_fraction=0.4) == (8, "5. DAFTAR PUSTAKA")
+    assert find_back_matter_anchor(chunks, min_fraction=0.4) == 8
+    long_line = "Appendix A. " + "X" * 30
+    found = find_back_matter_heading(_chunks_with(f"Akhir.\n  {long_line}\nIsi."), min_fraction=0.4)
+    assert found is not None and found[0] == 8 and len(found[1]) <= 80
+    assert found[1] == long_line
+    assert find_back_matter_heading(_chunks_with("Tanpa judul.\nBaris."), min_fraction=0.4) is None

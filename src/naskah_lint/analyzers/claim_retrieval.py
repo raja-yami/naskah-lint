@@ -161,13 +161,15 @@ def reference_density(text: str) -> float:
     return len(_REF_PATTERNS.findall(text)) * 1000.0 / len(text)
 
 
-def find_back_matter_anchor(chunks: Sequence[StoredChunk], *, min_fraction: float) -> int | None:
-    """``ord`` potongan pertama (di/setelah ``min_fraction`` dokumen) dengan judul back matter.
+def find_back_matter_heading(
+    chunks: Sequence[StoredChunk], *, min_fraction: float
+) -> tuple[int, str] | None:
+    """``(ord, baris judul)`` potongan pertama (di/setelah ``min_fraction``) berjudul back matter.
 
     Judul harus di awal baris (potongan tanpa newline tidak menghasilkan anchor). Sisa baris
     setelah judul harus kosong/hanya tanda baca, atau (khusus Appendix/Lampiran) berupa pengenal
     pendek dengan judul pendek yang tidak diawali huruf kecil, atau kata judulnya seluruhnya huruf
-    kapital (mis. ``REFERENCES [1] A. Author``).
+    kapital (mis. ``REFERENCES [1] A. Author``). Baris judul dipangkas maksimal 80 karakter.
     """
     total = len(chunks)
     for index, chunk in enumerate(chunks):
@@ -178,8 +180,14 @@ def find_back_matter_anchor(chunks: Sequence[StoredChunk], *, min_fraction: floa
             if match is None:
                 continue
             if _is_heading_line(line, match):
-                return chunk.ord
+                return chunk.ord, line.strip()[:80]
     return None
+
+
+def find_back_matter_anchor(chunks: Sequence[StoredChunk], *, min_fraction: float) -> int | None:
+    """``ord`` potongan pertama dengan judul back matter (aturan: ``find_back_matter_heading``)."""
+    found = find_back_matter_heading(chunks, min_fraction=min_fraction)
+    return None if found is None else found[0]
 
 
 def _is_heading_line(line: str, match: re.Match[str]) -> bool:
@@ -224,10 +232,11 @@ def _strip_citations(text: str) -> tuple[str, set[str]]:
     return normalize_ws(cleaned), names
 
 
-def _content_terms(text: str, limit: int) -> list[str]:
+def _content_terms(text: str, limit: int, exclude: frozenset[str] = frozenset()) -> list[str]:
+    """Istilah konten unik (>= 4 huruf, bukan stopword/angka/``exclude``), maksimal ``limit``."""
     seen: dict[str, None] = {}
     for token in search_tokens(text):
-        if len(token) < 4 or token in _STOPWORDS or _NUMERIC.match(token):
+        if len(token) < 4 or token in _STOPWORDS or token in exclude or _NUMERIC.match(token):
             continue
         seen.setdefault(token, None)
         if len(seen) >= limit:
@@ -365,7 +374,7 @@ class LexicalRetriever:
             elif kind == "name":
                 neutral.extend(search_tokens(value))
         neutral = list(dict.fromkeys(neutral))
-        content = _content_terms(stripped, self.max_content_terms)
+        content = _content_terms(stripped, self.max_content_terms, frozenset(cite_names))
 
         translations: dict[str, list[str]] = {}
         # per dokumen: (daftar kueri, istilah konten untuk gerbang)
