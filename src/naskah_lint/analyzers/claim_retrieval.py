@@ -6,7 +6,8 @@ ada vonis. Parameter default adalah nilai awal yang akan dikalibrasi.
 ``LexicalRetriever`` mengambil bukti dari PDF sumber (``RefsIndex``) untuk satu klaim:
 kueri dari penanda netral bahasa (angka, akronim, nama diri) dan istilah konten, fusi peringkat
 RRF, gerbang relevansi, serta penalti peringkat untuk potongan back matter / mirip daftar
-pustaka. Status hasil hanya ``ok``/``empty``/``error``.
+pustaka. Status hasil hanya ``ok``/``empty``/``error``. Nilai ``reason``: "", "no_sources",
+"no_query", "no_hits", "below_relevance", "cross_lingual_no_query", "index_error".
 """
 
 from __future__ import annotations
@@ -55,9 +56,27 @@ _BACK_TITLE = (
     r"lampiran|appendices|appendix"
 )
 _BACK_HEADING = re.compile(
-    r"^[ \t]*(?:(?:\d{1,2}\.?|[IVX]{1,4}\.)[ \t]*)?(?:" + _BACK_TITLE + r")\b(?P<rest>.*)$",
+    r"^[ \t]*(?:(?:\d{1,2}\.?|[IVX]{1,4}\.)[ \t]*)?(?P<title>" + _BACK_TITLE + r")\b(?P<rest>.*)$",
     re.IGNORECASE,
 )
+_BACK_PUNCT_ONLY = re.compile(r"^[\s:.\-–]*$")
+_APPENDIX_TITLE = re.compile(r"^(?:lampiran|appendices|appendix)$", re.IGNORECASE)
+# Pengenal lampiran (peka huruf besar/kecil): satu huruf kapital, 1-2 digit, atau angka Romawi
+# kapital; opsional tanda baca, lalu judul pendek (<= 40 karakter) yang tidak diawali huruf kecil.
+_APPENDIX_REST = re.compile(
+    r"^\s+(?:[A-Z]|\d{1,2}|[IVXLCDM]+)(?![A-Za-z0-9])[\s:.\-–)]*(?P<name>.{0,40})$"
+)
+_CAP_WORD = r"[A-ZÀ-ÖØ-Þ][^\W\d_]*(?:['’\-][^\W\d_]+)*"
+_NARRATIVE_CITE = re.compile(
+    r"(?<![^\W\d_])(?P<names>"
+    + _CAP_WORD
+    + r"(?:(?:[ \t]+(?:dan|and|&)[ \t]+|[ \t]+)"
+    + _CAP_WORD
+    + r"){0,2}"
+    + r"(?:[ \t]+(?:et[ \t]+al\.?|dkk\.?))?)"
+    + r"[ \t]*\(\d{4}[a-z]?\)"
+)
+_KEY_YEAR = re.compile(r"\d{4}[a-z]?$")
 _REF_PATTERNS = re.compile(
     r"doi\.org|doi:|(?:19|20)\d\d[a-z]?[).,]|et al\.|\bpp\.|\bvol\.",
     re.IGNORECASE,
@@ -145,8 +164,10 @@ def reference_density(text: str) -> float:
 def find_back_matter_anchor(chunks: Sequence[StoredChunk], *, min_fraction: float) -> int | None:
     """``ord`` potongan pertama (di/setelah ``min_fraction`` dokumen) dengan judul back matter.
 
-    Judul harus di awal baris (potongan tanpa newline tidak menghasilkan anchor); sisa baris
-    paling banyak 40 karakter atau judul seluruhnya huruf kapital.
+    Judul harus di awal baris (potongan tanpa newline tidak menghasilkan anchor). Sisa baris
+    setelah judul harus kosong/hanya tanda baca, atau (khusus Appendix/Lampiran) berupa pengenal
+    pendek dengan judul pendek yang tidak diawali huruf kecil, atau kata judulnya seluruhnya huruf
+    kapital (mis. ``REFERENCES [1] A. Author``).
     """
     total = len(chunks)
     for index, chunk in enumerate(chunks):
@@ -156,12 +177,42 @@ def find_back_matter_anchor(chunks: Sequence[StoredChunk], *, min_fraction: floa
             match = _BACK_HEADING.match(line)
             if match is None:
                 continue
-            rest = match.group("rest").strip()
-            stripped = line.strip()
-            all_caps = stripped.upper() == stripped and any(c.isalpha() for c in stripped)
-            if len(rest) <= 40 or all_caps:
+            if _is_heading_line(line, match):
                 return chunk.ord
     return None
+
+
+def _is_heading_line(line: str, match: re.Match[str]) -> bool:
+    """Apakah baris dengan judul back matter ``match`` berdiri sebagai judul (bukan kalimat)."""
+    rest = match.group("rest")
+    if _BACK_PUNCT_ONLY.match(rest):
+        return True
+    if match.group("title").isupper():
+        return True
+    if _APPENDIX_TITLE.match(match.group("title")):
+        appendix = _APPENDIX_REST.match(rest.rstrip())
+        if appendix is not None:
+            name = appendix.group("name").strip()
+            return not name or not name[0].islower()
+    return False
+
+
+def _key_names(keys: Sequence[str]) -> set[str]:
+    """Nama penulis dari kunci sitasi (``sari2020`` -> ``sari``); kunci tak beralfabet diabaikan."""
+    names: set[str] = set()
+    for key in keys:
+        base = _KEY_YEAR.sub("", key.strip().lower())
+        if len(base) >= 2 and base.isalpha():
+            names.update(excluded_name_words({base}))
+    return names
+
+
+def _narrative_names(text: str) -> set[str]:
+    """Nama kapital tepat sebelum ``(YYYY)``: "Sari (2020)", "Sari dan Putra (2020)", dst."""
+    names: set[str] = set()
+    for match in _NARRATIVE_CITE.finditer(text):
+        names.update(excluded_name_words({match.group("names")}))
+    return names
 
 
 def _strip_citations(text: str) -> tuple[str, set[str]]:
@@ -301,6 +352,7 @@ class LexicalRetriever:
         warnings: list[str],
     ) -> RetrievalResult:
         stripped, cite_names = _strip_citations(claim.text)
+        cite_names = cite_names | _key_names(claim.keys) | _narrative_names(claim.text)
         claim_lang = detect_language(stripped, min_words=4)
 
         neutral: list[str] = []
@@ -336,7 +388,7 @@ class LexicalRetriever:
         for doc_queries, _ in plans.values():
             queries.extend(doc_queries)
         if not any(doc_queries for doc_queries, _ in plans.values()):
-            reason = "cross_lingual_no_query" if cross_seen else "no_hits"
+            reason = "cross_lingual_no_query" if cross_seen else "no_query"
             return RetrievalResult("empty", reason, (), (), tuple(warnings))
 
         neutral_set = set(neutral)

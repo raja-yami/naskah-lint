@@ -13,6 +13,8 @@ import pytest
 from naskah_lint.analyzers.claim_retrieval import (
     LexicalRetriever,
     RetrievalResult,
+    _key_names,
+    _narrative_names,
     find_back_matter_anchor,
     query_number_variants,
     reference_density,
@@ -439,3 +441,142 @@ def test_determinism(tmp_path: Path) -> None:
     first: RetrievalResult = retriever.retrieve(make_claim(ID_CLAIM), [did], top_k=3)
     second = retriever.retrieve(make_claim(ID_CLAIM), [did], top_k=3)
     assert first == second
+
+
+# ---- 17. nama penulis bukan penanda netral (3a) -----------------------------------------------
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Sari (2020) menemukan bahwa suhu berpengaruh.", {"sari"}),
+        ("Sari dan Putra (2020) menemukan bahwa suhu berpengaruh.", {"sari", "putra"}),
+        ("Sari et al. (2020) menemukan bahwa suhu berpengaruh.", {"sari"}),
+        ("Sari & Putra (2020a) menemukan bahwa suhu berpengaruh.", {"sari", "putra"}),
+    ],
+)
+def test_narrative_names_excluded(text: str, expected: set[str]) -> None:
+    assert _narrative_names(text) == expected
+
+
+def test_narrative_names_ignores_capitals_not_before_year() -> None:
+    names = _narrative_names("Di Jakarta, Sari (2020) menemukan bahwa suhu di Bandung naik.")
+    assert "jakarta" not in names and "bandung" not in names
+    assert "sari" in names
+    assert _narrative_names("Penelitian di Jakarta menunjukkan hasil yang baik.") == set()
+
+
+def test_key_names() -> None:
+    assert _key_names(("sari2020",)) == {"sari"}
+    assert _key_names(("sari2020", "putra2019a")) == {"sari", "putra"}
+    assert _key_names(("2020", "", "a2020", "ref-1", "[1]")) == set()
+
+
+def test_narrative_claim_excludes_name_only_chunk(tmp_path: Path) -> None:
+    name_only = " ".join(["Sari Dewi Lestari Fakultas Teknik Universitas Nusantara Jakarta"] * 12)
+    pages = [[ID_FRONT], [name_only]] + [[big_filler(i)] for i in range(3)]
+    pages.append([BIO_PAGE])
+    index = build_index(tmp_path, {"a.pdf": pages})
+    did = doc_id_of(index, "a.pdf")
+    name_ords = {c.ord for c in index.chunks_for_doc(did) if c.text.startswith("Sari Dewi")}
+    assert len(name_ords) == 1
+    claim = make_claim(
+        "Hasil penelitian Sari (2020) menunjukkan bahwa konversi biomassa menjadi bioetanol "
+        "meningkat pada fermentasi anaerobik dengan ragi."
+    )
+    result = LexicalRetriever(index).retrieve(claim, [did], top_k=5)
+    assert result.status == "ok"
+    assert any("bioetanol" in e.text for e in result.evidence)
+    assert not name_ords & {e.ord for e in result.evidence}
+
+
+# ---- 18. anchor back matter ketat (3b) ----------------------------------------------------------
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Funding was provided by the ministry.",
+        "References are listed below.",
+        "Appendix a typo",
+        "Acknowledgements We thank our colleagues.",
+    ],
+)
+def test_anchor_rejects_sentences(line: str) -> None:
+    tail = f"Akhir pembahasan.\n{line}\nBaris lain."
+    assert find_back_matter_anchor(_chunks_with(tail), min_fraction=0.4) is None
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Funding",
+        "References",
+        "5. References",
+        "REFERENCES [1] A. Author",
+        "Acknowledgements:",
+        "Appendix A",
+        "Appendix A. Survey instrument",
+        "LAMPIRAN 1",
+    ],
+)
+def test_anchor_accepts_headings(line: str) -> None:
+    tail = f"Akhir pembahasan.\n{line}\nBaris lain."
+    assert find_back_matter_anchor(_chunks_with(tail), min_fraction=0.4) == 8
+
+
+# ---- 19. no_query (3c) --------------------------------------------------------------------------
+def test_no_query_when_claim_has_no_tokens(tmp_path: Path) -> None:
+    refs = tmp_path / "refs"
+    refs.mkdir()
+    write_text_pdf(refs / "a.pdf", id_pdf(BIO_PAGE))
+    spy = SpyIndex(tmp_path / "refs.sqlite")
+    RefsIndexer(spy).sync(refs)
+    claim = make_claim("Yang dan untuk dengan pada adalah ini itu.")
+    result = LexicalRetriever(spy).retrieve(claim, [doc_id_of(spy, "a.pdf")], top_k=2)
+    assert (result.status, result.reason) == ("empty", "no_query")
+    assert result.evidence == () and result.queries == ()
+    assert spy.search_calls == 0
+
+
+# ---- 20. reference_like lewat retrieve() ---------------------------------------------------------
+def test_reference_like_flag_and_demotion_via_retrieve(tmp_path: Path) -> None:
+    ref_lines = [
+        f"Author{i}, A. (2019). Fermentasi anaerobik bioetanol biomassa ragi {i}. "
+        f"J. Energi, Vol. {i + 3}, pp. {i}-{i + 10}. doi:10.1000/x{i}"
+        for i in range(8)
+    ]
+    pages = [[ID_FRONT, BIO_PAGE]] + [[big_filler(i)] for i in range(4)] + [ref_lines]
+    index = build_index(tmp_path, {"a.pdf": pages})
+    did = doc_id_of(index, "a.pdf")
+    chunks = index.chunks_for_doc(did)
+    assert find_back_matter_anchor(chunks, min_fraction=0.4) is None
+    result = LexicalRetriever(index).retrieve(make_claim(ID_CLAIM), [did], top_k=4)
+    assert result.status == "ok"
+    flagged = [e for e in result.evidence if "reference_like" in e.flags]
+    plain = [e for e in result.evidence if not e.flags]
+    assert flagged and plain
+    assert "back_matter" not in {f for e in result.evidence for f in e.flags}
+    assert max(e.score for e in flagged) < max(e.score for e in plain)
+    assert result.evidence[0].flags == ()
+
+
+# ---- 21. multi-dokumen berbahasa campuran --------------------------------------------------------
+def test_mixed_language_multi_document(tmp_path: Path) -> None:
+    refs = tmp_path / "refs"
+    refs.mkdir()
+    write_text_pdf(refs / "id.pdf", id_pdf(BIO_PAGE))
+    en_page = "The conversion of biomass to bioethanol rose in the anaerobic fermentation."
+    write_text_pdf(refs / "en.pdf", [[EN_FRONT, en_page]])
+    index = RefsIndex(tmp_path / "refs.sqlite")
+    RefsIndexer(index).sync(refs)
+    id_doc, en_doc = doc_id_of(index, "id.pdf"), doc_id_of(index, "en.pdf")
+    translated = "conversion biomass bioethanol fermentation"
+    translator = FakeTranslator(translated)
+    result = LexicalRetriever(index, translator=translator).retrieve(
+        make_claim(ID_CLAIM), [id_doc, en_doc], top_k=2
+    )
+    assert translator.calls == [(translator.calls[0][0], "en")]
+    assert result.status == "ok"
+    assert translated in result.queries
+    assert len(result.queries) == len(set(result.queries)) == 2
+    lexical = next(q for q in result.queries if q != translated)
+    assert "bioetanol" in lexical
+    by_doc = {e.doc_id for e in result.evidence}
+    assert by_doc == {id_doc, en_doc}
