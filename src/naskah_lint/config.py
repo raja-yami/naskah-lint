@@ -55,7 +55,11 @@ class RuntimeConfig(BaseModel):
     cache_path: Path = Path(".naskah-lint/cache.sqlite3")
     online_verification: bool = False
     semantic_audit: bool = False
-    ollama_model: str = "llama3.1:8b"
+    # Opsi LLM untuk --semantic (v0.4; belum terhubung ke CLI sampai Fase 3). Netral provider.
+    llm_provider: Literal["ollama", "openai"] = "ollama"
+    llm_model: str = "llama3.1:8b"
+    llm_endpoint: str | None = None
+    llm_allow_remote: bool = False
 
 
 MatchType = Literal["phrase", "regex", "sentence_start_cluster", "burstiness"]

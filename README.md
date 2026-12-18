@@ -1,4 +1,4 @@
-﻿# `naskah-lint`
+# `naskah-lint`
 
 **Linter kualitas tulisan akademik & alat verifikasi referensi lokal (*local-first*, open-source) untuk mahasiswa Indonesia (dukungan Bahasa Indonesia & Inggris).**
 
@@ -60,7 +60,7 @@ Dependensi inti proyek (berlisensi permisif, bebas dependensi AGPL seperti PyMuP
 | Fitur Opsional | Kapan Dibutuhkan | Catatan Privasi |
 | --- | --- | --- |
 | **Koneksi Internet (`--online`)** | Hanya saat menjalankan verifikasi eksistensi DOI, judul, penulis, dan tahun ke database akademik terbuka (**Crossref** & **OpenAlex**). | Hanya metadata bibliografi (DOI/judul) yang dikirim untuk dicocokkan; **isi naskah Anda tidak pernah diunggah**. |
-| **LLM Lokal (misalnya Ollama) atau API BYOK (`--semantic`, `[semantic]`)** | Hanya untuk fitur audit kesesuaian rangkuman dan klaim semantik pada tahap v0.4 (`ClaimAuditor`). | Jika memakai **Ollama** di komputer sendiri, seluruh proses tetap 100% offline. |
+| **LLM Lokal (misalnya Ollama) atau endpoint OpenAI-compatible (`--semantic`)** | Hanya untuk audit klaim semantik pada tahap v0.4 (`ClaimAuditor`). **Belum aktif:** fondasi klien LLM dan cache (Fase 1) sudah ada di kode tetapi belum terhubung ke CLI. Tidak butuh paket tambahan (memakai `httpx` inti). | Jika memakai **Ollama** di komputer sendiri, seluruh proses tetap 100% offline. Endpoint selain `localhost` ditolak kecuali dengan flag eksplisit (rencana: `--semantic-allow-remote`). |
 | **Local Web UI (`[ui]`)** | Opsional jika ingin antarmuka web lokal (roadmap v0.3 via `fastapi`, `uvicorn`, `jinja2`). | Berjalan di `localhost` komputer Anda sendiri. |
 
 ---
@@ -139,7 +139,7 @@ Pasang paket dalam mode editable:
 pip install -e .
 ```
 
-*(Opsional jika memakai `uv`: `uv pip install -e .`. Untuk kontributor pengembang tambahkan `.[dev]`; untuk modul audit semantik tambahkan `.[semantic]`.)*
+*(Opsional jika memakai `uv`: `uv pip install -e .`. Untuk kontributor pengembang tambahkan `.[dev]`. Extra `.[semantic]` kini kosong dan hanya dipertahankan agar perintah lama tetap jalan; audit semantik v0.4 tidak butuh paket tambahan.)*
 
 Cek apakah CLI sudah terbaca:
 
@@ -257,7 +257,7 @@ naskah-lint check draf_anda.docx --refs-dir pdf_saya --index-db .naskah-lint/ref
 
 > **Status jujur: `--semantic` BELUM AKTIF** (diterima CLI agar skrip tidak rusak, tidak ada audit semantik). `--refs-dir` aktif untuk `source_grounding` dan `similarity` (lihat bagian di atas), tetapi tidak memicu audit semantik. Contoh di bawah adalah rancangan v0.4, bukan fitur yang sudah berjalan.
 
-Jika Anda menginstal fitur opsional `[semantic]` dan menjalankan server **Ollama** secara lokal di komputer Anda (misalnya model `llama3.1:8b`), flag `--semantic` direncanakan pada milestone v0.4:
+Bila Anda menjalankan server **Ollama** secara lokal di komputer Anda (misalnya model `llama3.1:8b`), flag `--semantic` direncanakan pada milestone v0.4 (tanpa paket tambahan; kalimat naskah dan potongan PDF hanya dikirim ke `localhost`). Status: **Fase 1 dari 4 selesai** (klien LLM Ollama/OpenAI-compatible dengan batas loopback, dan cache `semantic.sqlite`, belum dipanggil oleh `check`); `--semantic` tetap tidak aktif sampai Fase 3:
 
 ```bash
 naskah-lint check draf_anda.docx --profile skripsi --refs-dir ./refs --semantic
@@ -400,6 +400,7 @@ naskah-lint/
 │   ├── models/               # Skema data Pydantic v2 (schemas.py)
 │   ├── parsers/              # Layer 1: Ekstraksi dokumen (.md, .docx, .pdf, stub .tex) & sitasi
 │   ├── analyzers/            # Layer 2: Linter, sinkronisasi sitasi, BibVerifier, audit draf mandiri (internal_grounding/internal_similarity), source_grounding & similarity (v0.3, aktif dengan `--refs-dir`), & stub claim_auditor (v0.4)
+│   ├── llm/                  # Fondasi v0.4 (Fase 1, belum terhubung ke CLI): klien LLM Ollama/OpenAI-compatible, hanya localhost secara bawaan
 │   ├── storage/              # Layer 3: Cache SQLite lokal (LocalCache, schema_meta, TTL) + indeks korpus ./refs/ (refs_index, refs_indexer, refs_resolver)
 │   └── reporters/            # Layer 4: Output Terminal, HTML mandiri, dan JSON
 ├── tests/                    # Unit test & fixtures lokal (fixtures/corpus/: korpus mini berlabel untuk uji false positive)

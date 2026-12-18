@@ -56,9 +56,9 @@ dev = [
     "mypy>=1.10.0",
     "types-PyYAML>=6.0.12",
 ]
-semantic = [
-    "ollama>=0.3.0",
-]
+# Dipertahankan kosong agar `pip install naskah-lint[semantic]` lama tetap jalan. Klien LLM
+# v0.4 memakai httpx inti (tanpa paket `ollama`).
+semantic = []
 ui = [
     "fastapi>=0.111.0",
     "uvicorn>=0.30.0",
