@@ -9,7 +9,9 @@
 >
 > **Baru di `v0.2b`:** batas entri pustaka PDF yang lebih andal, heading `.docx` tanpa style, isi catatan kaki/akhir `.docx` dan `[^n]` Markdown ikut dibaca untuk sinkronisasi sitasi, cache berversi (`schema_meta`), serta **`GROUND-002`** (opt-in, semua `INFO`): kalimat bersitasi dibandingkan dengan abstrak sumbernya dari OpenAlex/Crossref, dengan *language guardrail*. Yang dikirim ke jaringan hanya DOI/OpenAlex ID, bukan teks naskah.
 >
-> Masih berupa stub/roadmap: parser `.tex`, OCR untuk PDF scan, pencocokan kutipan/rumus & kemiripan terhadap PDF di `./refs/` (`v0.3`), serta audit semantik (`v0.3`).
+> **Baru di `v0.3` langkah 5 (belum dirilis): indeks korpus lokal `./refs/`.** Perintah `naskah-lint index-refs` mengindeks teks PDF di `./refs/` ke `.naskah-lint/refs.sqlite` (100% lokal, inkremental, tanpa OCR), dan `naskah-lint refs-status` menampilkan isinya serta memetakan daftar pustaka naskah ke PDF yang sesuai. **Indeks ini belum dipakai oleh `check` maupun `verify-refs`:** `--refs-dir` pada kedua perintah itu tetap berlabel *belum aktif, folder tidak dibaca* sampai analyzer `source_grounding` (langkah 6) dan `similarity` lokal (langkah 7) selesai.
+>
+> Masih berupa stub/roadmap: parser `.tex`, OCR untuk PDF scan, pencocokan kutipan/rumus & kemiripan terhadap PDF di `./refs/` (`v0.3`, analyzer-nya), serta audit semantik (`v0.3`).
 
 ---
 
@@ -48,7 +50,7 @@ Banyak mahasiswa kini memakai AI saat menyusun laporan praktikum, tugas kuliah, 
 | **Python 3.11 atau lebih baru** | Dapat dijalankan di Windows, macOS, maupun Linux. |
 | **Terminal / Command Line dasar** | PowerShell / Command Prompt (Windows) atau Terminal (macOS/Linux). |
 | **File naskah** | Format yang didukung: `.docx` (Word), `.pdf` berbasis teks, dan `.md` (Markdown). `.tex` (LaTeX) masih roadmap. Satu file draf sudah cukup untuk audit v0.2a. |
-| **Folder referensi lokal (`./refs/`)** | **Tidak dibutuhkan untuk `v0.2a`.** Baru dipakai oleh pemeriksaan isi sumber dan kemiripan terhadap PDF asli (roadmap `v0.3`). Siapkan lebih awal bila Anda memang menyimpan PDF jurnal/e-book yang Anda rujuk. |
+| **Folder referensi lokal (`./refs/`)** | **Tidak dibutuhkan untuk `check`/`verify-refs`.** Pemeriksaan isi sumber dan kemiripan terhadap PDF asli masih roadmap `v0.3`. Yang sudah ada hanya `index-refs`/`refs-status` (indeks teks lokal, belum dipakai `check`). Siapkan lebih awal bila Anda memang menyimpan PDF jurnal/e-book yang Anda rujuk. |
 
 Dependensi inti proyek (berlisensi permisif, bebas dependensi AGPL seperti PyMuPDF/`fitz`):
 `python-docx`, `pypdf`, `pdfplumber`, `typer`, `rich`, `pydantic`, `PyYAML`, `httpx`, `truststore`, `rapidfuzz`, `rank-bm25`, dan `scikit-learn`.
@@ -113,7 +115,7 @@ Mengapa demikian? Karena ada tiga kemampuan teknis yang dibutuhkan agar AI aman 
 
 ## 5. Panduan Langkah demi Langkah (Step-by-Step)
 
-> **Catatan Status Saat Ini:** Perintah `naskah-lint check` (untuk `.md`, `.docx`, dan `.pdf` berbasis teks, termasuk `--online` dengan cache SQLite lokal), `naskah-lint verify-refs --manuscript <file>`, `naskah-lint init`, `--help`, dan `--version` sudah berjalan. Audit draf mandiri (`GROUND-001`, `SIM-001`) sudah berjalan otomatis pada `check` sesuai profil. `GROUND-002` bawaannya mati dan bisa dicoba per run dengan `--abstract-grounding` (tahap kalibrasi, semua `INFO`). Pencocokan isi PDF di `--refs-dir` (`v0.3`), parser `.tex`, OCR untuk PDF scan, serta flag `--semantic` (`v0.3`) masih berupa stub/roadmap; `--refs-dir` saat ini diabaikan. Lihat [Roadmap](#8-roadmap-pengembangan--cara-berkontribusi).
+> **Catatan Status Saat Ini:** Perintah `naskah-lint check` (untuk `.md`, `.docx`, dan `.pdf` berbasis teks, termasuk `--online` dengan cache SQLite lokal), `naskah-lint verify-refs --manuscript <file>`, `naskah-lint init`, `naskah-lint index-refs` dan `naskah-lint refs-status` (indeks teks PDF `./refs/`, v0.3 langkah 5; belum dipakai oleh `check`), `--help`, dan `--version` sudah berjalan. Audit draf mandiri (`GROUND-001`, `SIM-001`) sudah berjalan otomatis pada `check` sesuai profil. `GROUND-002` bawaannya mati dan bisa dicoba per run dengan `--abstract-grounding` (tahap kalibrasi, semua `INFO`). Pencocokan isi PDF di `--refs-dir` (`v0.3`), parser `.tex`, OCR untuk PDF scan, serta flag `--semantic` (`v0.3`) masih berupa stub/roadmap; `--refs-dir` pada `check`/`verify-refs` saat ini diabaikan (folder tidak dibaca). Lihat [Roadmap](#8-roadmap-pengembangan--cara-berkontribusi).
 
 ### Langkah 1: Persiapan & Instalasi
 
@@ -210,6 +212,31 @@ Untuk memeriksa daftar pustaka naskah secara terpisah (memakai cache lokal, atau
 ```bash
 naskah-lint verify-refs --manuscript draf_anda.docx --online
 ```
+
+#### Mengindeks Folder `./refs/` (`index-refs`, `v0.3` langkah 5)
+
+> **Status jujur:** perintah ini hanya **membangun dan memeriksa indeks teks lokal**. Indeks **belum dipakai** oleh `check` atau `verify-refs`; pencocokan kutipan/angka/rumus (`source_grounding`, langkah 6) dan kemiripan lokal (`similarity`, langkah 7) belum ada. Semua proses 100% lokal: tidak ada PDF atau teks yang dikirim ke jaringan, dan tidak ada OCR.
+
+```bash
+naskah-lint index-refs                       # indeks ./refs -> .naskah-lint/refs.sqlite
+naskah-lint index-refs --refs-dir pdf_saya --index-db .naskah-lint/refs.sqlite
+naskah-lint index-refs --force               # indeks ulang semua PDF
+naskah-lint refs-status                      # status indeks + selisih dengan isi folder (hanya baca)
+naskah-lint refs-status --manuscript draf_anda.docx   # + pemetaan daftar pustaka ke PDF
+```
+
+- **Inkremental.** Cek cepat memakai `size` + `mtime_ns`; `sha256` hanya dihitung untuk berkas yang berubah, dan berkas yang hanya berganti waktu ubah tidak diekstrak ulang. Berkas yang diganti nama dipindahkan di indeks tanpa ekstraksi ulang, berkas yang dihapus dari folder dibersihkan, dan semua PDF diindeks ulang bila versi ekstraktor/parameter chunking berubah (`extractor_version`) atau dengan `--force`. Dua PDF berisi sama hanya diindeks sekali (yang kedua dilaporkan sebagai `INFO`).
+- **PDF pindai** (tanpa lapisan teks) dicatat `status='no_text'` dan dilaporkan sebagai ringkasan `INFO`; OCR belum didukung. PDF yang gagal dibuka dicatat `status='error'` tanpa menghentikan berkas lain.
+- **Penyimpanan.** `.naskah-lint/refs.sqlite` terpisah dari `cache.sqlite3` (Crossref/OpenAlex) dan punya `schema_meta` sendiri: `source_docs`, `source_chunks` (paragraf ~800 karakter, overlap ~100, dengan rentang halaman dan posisi karakter), dan `source_chunks_fts` (FTS5, `unicode61 remove_diacritics 2`). Bila SQLite tidak punya FTS5, pencarian otomatis memakai BM25 di memori (`rank-bm25`) dengan kontrak hasil yang sama.
+- **Pemetaan daftar pustaka ke PDF** (`refs-status --manuscript`), berurutan: (1) override eksplisit di `refs/index.yaml`; (2) DOI atau judul entri yang tertulis di dua halaman awal PDF; (3) konvensi nama berkas `penulis-tahun.pdf` (mis. `sari-2020.pdf`, `Dewan_Energi_Nasional_2023.pdf`). Bila lebih dari satu PDF cocok, hasilnya *ambigu* dan tidak ditebak.
+
+  ```yaml
+  # refs/index.yaml (opsional; kunci = kunci sitasi seperti di naskah, atau DOI)
+  version: 1
+  map:
+    sari2020: sari-laju-reaksi.pdf
+    10.1016/j.example.2020.01.001: jurnal/lain.pdf
+  ```
 
 ### Langkah 5: (Opsional) Audit Rangkuman/Klaim Semantik Lokal dengan Ollama
 
@@ -316,11 +343,11 @@ naskah-lint check bab1_3_skripsi.docx --profile skripsi --html audit_skripsi.htm
   - URL repositori di `pyproject.toml` diperbaiki ke `github.com/raja-yami/naskah-lint`.
   - Batasan `GROUND-002` dicatat lebih rinci di `docs/limitations.md`.
 - **v0.3 — `./refs/` Full-Text, Semantic Audit & Local Web UI (`Direncanakan`)**
-  - Indeks PDF `./refs/*.pdf` (SQLite FTS5, dengan *fallback* bila FTS5 tidak tersedia), `SourceGroundingAnalyzer` (kutipan langsung, angka, rumus) dan `LocalSimilarityAnalyzer` (BM25/TF-IDF/fuzzy *patchwriting pre-check*), serta opsi unduh PDF Open Access legal dengan persetujuan eksplisit.
+  - Indeks PDF `./refs/*.pdf` (SQLite FTS5, dengan *fallback* bila FTS5 tidak tersedia; **indeks sudah ada sejak langkah 5**), `SourceGroundingAnalyzer` (kutipan langsung, angka, rumus) dan `LocalSimilarityAnalyzer` (BM25/TF-IDF/fuzzy *patchwriting pre-check*), serta opsi unduh PDF Open Access legal dengan persetujuan eksplisit.
   - Implementasi `ClaimAuditor` (audit rangkuman/parafrase terhadap potongan PDF `./refs/` memakai Ollama lokal atau API BYOK opsional).
   - Antarmuka web lokal opsional (`[ui]`) untuk peninjauan interaktif.
-  - Tabel `source_docs`/`source_chunks` (+ FTS5) untuk indeks `./refs/` di berkas SQLite terpisah `refs.sqlite` dengan `schema_meta` sendiri, agar reindex korpus terpisah dari cache Crossref/OpenAlex (ditunda dari v0.2b; **belum diimplementasikan**).
-  - **Status pengerjaan v0.3 (belum dirilis):** langkah 1–4 dan 4.5 selesai. (1) commit `ruff format` dengan `.git-blame-ignore-revs`; (2) helper bersama `net.HttpGateway`/`HttpPolicy` (backoff, throttle, anggaran, circuit breaker); (3) `BibVerifier` memakai gateway itu (retry 429/502/503/504, anggaran 300 permintaan per run, breaker per layanan) dan normalisasi DOI baru di `doi.py` (membuang artefak ujung seperti `ï`, titik/koma/titik koma, kurung tutup yatim; DOI sah ber-kurung tetap utuh). Perubahan perilaku yang terlihat pengguna: entri yang terhenti oleh batas laju/anggaran muncul sebagai `BIB-000` `INFO` ("Tidak terverifikasi", tidak di-cache); `BIB-001` untuk DOI hanya muncul bila Crossref **dan** OpenAlex sama-sama menjawab tidak ada, dan pesannya menyarankan pemeriksaan manual lewat `https://doi.org/<doi>` (DOI bisa terdaftar di agensi lain seperti DataCite). (4) pencarian judul non-DOI opt-in `--title-search` (bawaan mati; anggaran 25 pencarian/run; kandidat ketat dengan bukti tahun/penulis; maksimal `WARNING`; cache negatif 1 hari; `--online` tanpa flag ini tidak lagi mengirim entri tanpa DOI ke jaringan, perubahan perilaku dari v0.2). (4.5) kalibrasi parser dan pelaporan: `PdfParser` tidak lagi memecah baris halaman satu kolom yang kebetulan punya celah kata di tengah halaman (sitasi seperti `Handoyo et al., (2024)` tidak terpotong lagi, sehingga false `CITE-002` hilang); judul `DAFTAR PUSTAKA`/`REFERENSI`/`REFERENCES` di `.docx` tanpa style Heading kini dikenali sebagai heading (entri pustaka tidak lagi menjadi isi bagian Kesimpulan); kunci sitasi penulis lembaga memakai seluruh nama (`Dewan Energi Nasional` -> `dewanenerginasional2023`, bukan token terakhir `nasional2023`; **kunci lembaga berubah dibanding v0.2**, singkatan tetap hanya dari yang tertulis eksplisit); `GROUND-002` menyaring nama penulis semua sitasi di kalimat dari penanda netral; teks `GROUND-001` kini menyatakan terang bahwa ini heuristik pola, bukan verifikasi sumber; `--refs-dir` diberi label **belum aktif, folder tidak dibaca** di bantuan CLI dan di catatan laporan; `CITE-001` memberi saran "Mungkin maksud Anda: ..." untuk salah ketik ringan nama penulis (hanya saran, severity tetap). Berikutnya: indeks `./refs/` (`refs.sqlite`). `source_grounding`, `similarity`, dan `claim_auditor` tetap stub.
+  - Tabel `source_docs`/`source_chunks` (+ FTS5) untuk indeks `./refs/` di berkas SQLite terpisah `refs.sqlite` dengan `schema_meta` sendiri, agar reindex korpus terpisah dari cache Crossref/OpenAlex (ditunda dari v0.2b; **diimplementasikan di langkah 5**, lihat di bawah).
+  - **Status pengerjaan v0.3 (belum dirilis):** langkah 1–5 (termasuk 4.5) selesai. (1) commit `ruff format` dengan `.git-blame-ignore-revs`; (2) helper bersama `net.HttpGateway`/`HttpPolicy` (backoff, throttle, anggaran, circuit breaker); (3) `BibVerifier` memakai gateway itu (retry 429/502/503/504, anggaran 300 permintaan per run, breaker per layanan) dan normalisasi DOI baru di `doi.py` (membuang artefak ujung seperti `ï`, titik/koma/titik koma, kurung tutup yatim; DOI sah ber-kurung tetap utuh). Perubahan perilaku yang terlihat pengguna: entri yang terhenti oleh batas laju/anggaran muncul sebagai `BIB-000` `INFO` ("Tidak terverifikasi", tidak di-cache); `BIB-001` untuk DOI hanya muncul bila Crossref **dan** OpenAlex sama-sama menjawab tidak ada, dan pesannya menyarankan pemeriksaan manual lewat `https://doi.org/<doi>` (DOI bisa terdaftar di agensi lain seperti DataCite). (4) pencarian judul non-DOI opt-in `--title-search` (bawaan mati; anggaran 25 pencarian/run; kandidat ketat dengan bukti tahun/penulis; maksimal `WARNING`; cache negatif 1 hari; `--online` tanpa flag ini tidak lagi mengirim entri tanpa DOI ke jaringan, perubahan perilaku dari v0.2). (4.5) kalibrasi parser dan pelaporan: `PdfParser` tidak lagi memecah baris halaman satu kolom yang kebetulan punya celah kata di tengah halaman (sitasi seperti `Handoyo et al., (2024)` tidak terpotong lagi, sehingga false `CITE-002` hilang); judul `DAFTAR PUSTAKA`/`REFERENSI`/`REFERENCES` di `.docx` tanpa style Heading kini dikenali sebagai heading (entri pustaka tidak lagi menjadi isi bagian Kesimpulan); kunci sitasi penulis lembaga memakai seluruh nama (`Dewan Energi Nasional` -> `dewanenerginasional2023`, bukan token terakhir `nasional2023`; **kunci lembaga berubah dibanding v0.2**, singkatan tetap hanya dari yang tertulis eksplisit); `GROUND-002` menyaring nama penulis semua sitasi di kalimat dari penanda netral; teks `GROUND-001` kini menyatakan terang bahwa ini heuristik pola, bukan verifikasi sumber; `--refs-dir` diberi label **belum aktif, folder tidak dibaca** di bantuan CLI dan di catatan laporan; `CITE-001` memberi saran "Mungkin maksud Anda: ..." untuk salah ketik ringan nama penulis (hanya saran, severity tetap). (5) **indeks korpus lokal `./refs/` selesai (belum dipakai oleh analyzer mana pun):** perintah baru `index-refs` dan `refs-status`; `.naskah-lint/refs.sqlite` terpisah dari cache Crossref/OpenAlex dengan `schema_meta` sendiri (`source_docs`, `source_chunks`, `source_chunks_fts` FTS5 dengan trigger sinkronisasi, dan jalur BM25 memori `rank-bm25` bila FTS5 tidak tersedia); ingest inkremental lewat `size`/`mtime_ns`/`sha256`/`extractor_version` dengan pembersihan berkas yang dihapus dan penanganan ganti nama; chunking paragraf ~800 karakter (overlap ~100) yang menjaga halaman (`page_start`/`page_end`) dan posisi karakter; PDF pindai dicatat `no_text` dan dilaporkan sebagai `INFO` (tanpa OCR); pemetaan bertingkat entri pustaka ke PDF (override `refs/index.yaml`, DOI/judul di dua halaman awal, lalu nama berkas `penulis-tahun`); fungsi `extract_pdf_pages` baru di `parsers/pdf_parser.py` memakai alur pembersihan `PdfParser` yang sama. Tidak ada dependensi baru dan tidak ada akses jaringan. `check`/`verify-refs --refs-dir` tetap berlabel belum aktif (folder tidak dibaca). Berikutnya: langkah 6 `source_grounding` (kutipan langsung, angka, rumus terhadap indeks) dan langkah 7 `similarity` lokal; `claim_auditor` tetap stub.
   - Kalibrasi `GROUND-002` pada korpus lebih besar (termasuk jalur lintas bahasa yang belum teruji pada data nyata); kontradiksi angka baru dipertimbangkan naik ke `WARNING` setelah presisinya terbukti.
 
 ### Cara Berkontribusi (Termasuk Mahasiswa Non-Programmer)
@@ -353,7 +380,7 @@ naskah-lint/
 │   ├── models/               # Skema data Pydantic v2 (schemas.py)
 │   ├── parsers/              # Layer 1: Ekstraksi dokumen (.md, .docx, .pdf, stub .tex) & sitasi
 │   ├── analyzers/            # Layer 2: Linter, sinkronisasi sitasi, BibVerifier, audit draf mandiri (internal_grounding/internal_similarity), & stub source_grounding/similarity/claim_auditor (v0.3)
-│   ├── storage/              # Layer 3: Cache SQLite lokal (LocalCache, schema_meta, TTL)
+│   ├── storage/              # Layer 3: Cache SQLite lokal (LocalCache, schema_meta, TTL) + indeks korpus ./refs/ (refs_index, refs_indexer, refs_resolver)
 │   └── reporters/            # Layer 4: Output Terminal, HTML mandiri, dan JSON
 ├── tests/                    # Unit test & fixtures lokal (fixtures/corpus/: korpus mini berlabel untuk uji false positive)
 ├── AGENTS.md                 # Aturan permanen repository & standar pengembangan

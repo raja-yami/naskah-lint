@@ -5,7 +5,8 @@ Skema berversi lewat tabel ``schema_meta`` dan migrasi bertahap:
 - v1: ``metadata_cache`` (hasil verifikasi Crossref/OpenAlex, TTL 7 hari).
 - v2: ``work_abstracts`` (abstrak/topics OpenAlex atau Crossref per karya, TTL 30 hari).
 
-Tabel indeks teks PDF ``./refs/`` (``source_docs``/``source_chunks``) belum ada; ditunda ke v0.3.
+Indeks teks PDF ``./refs/`` (``source_docs``/``source_chunks``) sengaja berada di berkas lain,
+``refs.sqlite`` (lihat ``refs_index.py``), dengan ``schema_meta`` sendiri.
 """
 
 from __future__ import annotations

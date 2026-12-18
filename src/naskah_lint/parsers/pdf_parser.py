@@ -718,3 +718,61 @@ class PdfParser(BaseParser):
                 "bibliography_split_inline": True,
             },
         )
+
+
+@dataclass(frozen=True)
+class PdfPageText:
+    """Paragraf hasil ekstraksi satu halaman PDF (urutan baca, tanpa header/footer berulang)."""
+
+    page: int
+    paragraphs: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class PdfTextExtraction:
+    """Teks per halaman sebuah PDF sumber; ``has_text`` False untuk PDF pindai (tanpa OCR)."""
+
+    page_count: int
+    pages: tuple[PdfPageText, ...]
+    has_text: bool
+
+
+def extract_pdf_pages(path: Path) -> PdfTextExtraction:
+    """Ekstrak teks PDF per halaman (paragraf per halaman) untuk pengindeksan korpus ``./refs/``.
+
+    Memakai alur yang sama dengan ``PdfParser`` (urutan kolom, pembuangan header/footer berulang
+    dan baris daftar isi) tetapi tidak merakit ``Document``. Halaman diproses satu per satu dan
+    cache pdfplumber dibuang tiap halaman supaya memori tetap hemat. Paragraf yang melintasi
+    batas halaman tidak digabung di sini; penggabungan dilakukan oleh pemotong (chunker).
+    Melempar ``ValueError`` bila berkas tidak dapat dibuka.
+    """
+    pages_lines: list[list[_Line]] = []
+    heights: list[float] = []
+    total_chars = 0
+    try:
+        with pdfplumber.open(path) as pdf:
+            for index, page in enumerate(pdf.pages):
+                width = float(page.width or 595.0)
+                height = float(page.height or 842.0)
+                words, _dropped = _extract_page_words(page, width, height)
+                total_chars += sum(len(w.text) for w in words)
+                pages_lines.append(_order_page_lines(words, width, index + 1))
+                heights.append(height)
+                flush = getattr(page, "flush_cache", None)
+                if callable(flush):
+                    flush()
+    except Exception as exc:
+        raise ValueError(f"Gagal membuka file PDF '{path}': {exc}") from exc
+
+    page_count = len(pages_lines)
+    if page_count == 0 or total_chars < 20:
+        return PdfTextExtraction(page_count=page_count, pages=(), has_text=False)
+
+    cleaned, _toc = _drop_toc_lines(_strip_running_headers_footers(pages_lines, heights))
+    pages: list[PdfPageText] = []
+    for index, lines in enumerate(cleaned):
+        blocks, _table_rows = _reconstruct_blocks(lines)
+        texts = tuple(b.text.strip() for b in blocks if b.text.strip())
+        if texts:
+            pages.append(PdfPageText(page=index + 1, paragraphs=texts))
+    return PdfTextExtraction(page_count=page_count, pages=tuple(pages), has_text=bool(pages))

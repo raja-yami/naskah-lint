@@ -8,14 +8,23 @@ from pathlib import Path
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from naskah_lint import __version__
 from naskah_lint.config import list_profiles, resolve_rules_dir
-from naskah_lint.pipeline import UnsupportedFormatError, run_check, run_verify_refs
+from naskah_lint.pipeline import (
+    UnsupportedFormatError,
+    run_check,
+    run_index_refs,
+    run_refs_status,
+    run_verify_refs,
+)
 from naskah_lint.reporters.html_report import HtmlReporter
 from naskah_lint.reporters.json_report import JsonReporter
+from naskah_lint.reporters.refs_terminal import render_status, render_sync
 from naskah_lint.reporters.terminal import TerminalReporter
 from naskah_lint.storage.cache import DEFAULT_CACHE_PATH
+from naskah_lint.storage.refs_index import DEFAULT_REFS_INDEX_PATH
 
 app = typer.Typer(
     name="naskah-lint",
@@ -102,7 +111,8 @@ def check(
         "-r",
         help=(
             "[BELUM AKTIF, folder TIDAK dibaca] Folder PDF referensi lokal untuk pemeriksaan "
-            "isi sumber dan kemiripan (roadmap v0.3). Flag diterima agar skrip tidak rusak."
+            "isi sumber dan kemiripan (roadmap v0.3). Flag diterima agar skrip tidak rusak. "
+            "Indeks korpus dibangun terpisah lewat 'index-refs' (belum dipakai oleh 'check')."
         ),
     ),
     online: bool = typer.Option(
@@ -205,7 +215,10 @@ def verify_refs(
         Path("refs"),
         "--refs-dir",
         "-r",
-        help="[BELUM AKTIF, folder TIDAK dibaca] Folder PDF referensi asli (roadmap v0.3).",
+        help=(
+            "[BELUM AKTIF, folder TIDAK dibaca] Folder PDF referensi asli (roadmap v0.3). "
+            "Untuk mengindeks folder ini gunakan 'index-refs'."
+        ),
     ),
     manuscript: Path | None = typer.Option(
         None,
@@ -258,6 +271,82 @@ def verify_refs(
         raise typer.Exit(code=NOT_IMPLEMENTED_EXIT) from exc
 
     TerminalReporter(console).render(report)
+
+
+@app.command("index-refs")
+def index_refs(
+    refs_dir: Path = typer.Option(
+        Path("refs"),
+        "--refs-dir",
+        "-r",
+        help="Folder PDF referensi yang diindeks (rekursif, 100% lokal).",
+    ),
+    index_db: Path = typer.Option(
+        DEFAULT_REFS_INDEX_PATH,
+        "--index-db",
+        help="Path indeks SQLite korpus lokal (terpisah dari cache Crossref/OpenAlex).",
+    ),
+    force: bool = typer.Option(
+        False,
+        "--force",
+        help="Indeks ulang semua PDF walau ukuran/waktu ubah/hash tidak berubah.",
+    ),
+) -> None:
+    """Bangun atau perbarui indeks teks PDF di ./refs/ (inkremental, tanpa jaringan, tanpa OCR)."""
+
+    def progress(done: int, total: int, name: str) -> None:
+        err_console.print(f"[dim]({done}/{total}) mengindeks {escape(name)}[/dim]")
+
+    try:
+        result, stats = run_index_refs(refs_dir, index_db, force=force, on_progress=progress)
+    except FileNotFoundError as exc:
+        err_console.print(
+            f"[red]Error:[/red] {exc} Buat folder dan isi dengan PDF, atau jalankan 'init'."
+        )
+        raise typer.Exit(code=1) from exc
+    render_sync(console, result, stats)
+    console.print(
+        "[yellow]Catatan:[/yellow] indeks ini belum dipakai oleh 'check' atau 'verify-refs' "
+        "(pemeriksaan kutipan/angka/rumus dan kemiripan terhadap PDF menyusul di v0.3)."
+    )
+
+
+@app.command("refs-status")
+def refs_status(
+    refs_dir: Path = typer.Option(
+        Path("refs"),
+        "--refs-dir",
+        "-r",
+        help="Folder PDF referensi (untuk membandingkan isi folder dengan indeks).",
+    ),
+    index_db: Path = typer.Option(
+        DEFAULT_REFS_INDEX_PATH,
+        "--index-db",
+        help="Path indeks SQLite korpus lokal.",
+    ),
+    manuscript: Path | None = typer.Option(
+        None,
+        "--manuscript",
+        "-m",
+        help="Petakan daftar pustaka naskah ini ke dokumen di indeks (index.yaml/DOI/judul/nama).",
+    ),
+) -> None:
+    """Tampilkan status indeks ./refs/ (hanya baca) dan, opsional, pemetaan daftar pustaka."""
+    if manuscript is not None and not manuscript.is_file():
+        err_console.print(f"[red]Error:[/red] File naskah tidak ditemukan: {manuscript}")
+        raise typer.Exit(code=1)
+    try:
+        status = run_refs_status(refs_dir, index_db, manuscript=manuscript)
+    except FileNotFoundError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+    except UnsupportedFormatError as exc:
+        err_console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+    except NotImplementedError as exc:
+        err_console.print(f"[yellow]Belum tersedia:[/yellow] {exc}")
+        raise typer.Exit(code=NOT_IMPLEMENTED_EXIT) from exc
+    render_status(console, status)
 
 
 @app.command()

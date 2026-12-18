@@ -43,6 +43,19 @@ def ascii_fold(text: str) -> str:
     return "".join(c for c in decomposed if not unicodedata.combining(c)).lower()
 
 
+_SEARCH_TOKEN = re.compile(r"\d+(?:[.,]\d+)+|[^\W_]+", re.UNICODE)
+
+
+def search_tokens(text: str) -> list[str]:
+    """Token pencarian: huruf kecil tanpa aksen; angka desimal ("45,5") tetap satu token."""
+    return _SEARCH_TOKEN.findall(ascii_fold(text))
+
+
+def normalize_search_text(text: str) -> str:
+    """Teks ternormalisasi untuk pencarian dan pencocokan kutipan (token dipisah satu spasi)."""
+    return " ".join(search_tokens(text))
+
+
 def _ends_with_abbreviation(chunk: str) -> bool:
     if not chunk.rstrip("\"')]\u201d\u2019").endswith("."):
         return False

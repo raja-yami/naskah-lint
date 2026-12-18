@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from pydantic import BaseModel, ConfigDict, Field
+
 from naskah_lint import __version__
 from naskah_lint.analyzers.abstract_fetcher import DEFAULT_MAX_REQUESTS as DEFAULT_ABSTRACT_REQUESTS
 from naskah_lint.analyzers.abstract_fetcher import AbstractFetcher
@@ -22,10 +24,24 @@ from naskah_lint.parsers.latex_parser import LatexParser
 from naskah_lint.parsers.markdown_parser import MarkdownParser
 from naskah_lint.parsers.pdf_parser import PdfParser
 from naskah_lint.storage.cache import DEFAULT_CACHE_PATH, LocalCache
+from naskah_lint.storage.refs_index import (
+    DEFAULT_REFS_INDEX_PATH,
+    IndexStats,
+    RefsIndex,
+    SourceDoc,
+)
+from naskah_lint.storage.refs_indexer import DiskDiff, ProgressCallback, RefsIndexer, SyncResult
+from naskah_lint.storage.refs_resolver import RefsResolver, Resolution
 
 STUB_CHECKS: dict[str, str] = {
-    "source_grounding": "pencocokan kutipan/angka/rumus ke ./refs/ (v0.3)",
-    "similarity": "kemiripan lokal terhadap ./refs/ (v0.3)",
+    "source_grounding": (
+        "pencocokan kutipan/angka/rumus ke ./refs/ (v0.3; indeks korpus sudah ada lewat "
+        "'index-refs', analyzer-nya belum)"
+    ),
+    "similarity": (
+        "kemiripan lokal terhadap ./refs/ (v0.3; indeks korpus sudah ada lewat 'index-refs', "
+        "analyzer-nya belum)"
+    ),
     "claim_auditor": "audit klaim semantik (v0.3)",
 }
 
@@ -186,7 +202,9 @@ def refs_dir_inactive_note(refs_dir: Path) -> str:
     return (
         f"--refs-dir '{refs_dir}' belum aktif: folder ini tidak dibaca. Pemeriksaan isi "
         "sumber (kutipan, angka, rumus) dan kemiripan terhadap PDF belum tersedia "
-        "(roadmap v0.3); GROUND-001 hanya memeriksa pola di dalam naskah ini."
+        "(roadmap v0.3); GROUND-001 hanya memeriksa pola di dalam naskah ini. "
+        "Perintah 'index-refs' sudah bisa membangun indeks lokal ./refs/, tetapi 'check' "
+        "belum memakainya."
     )
 
 
@@ -230,3 +248,82 @@ def run_verify_refs(
     )
     report.recompute_summary(document)
     return document, report
+
+
+class MappingRow(BaseModel):
+    """Satu entri pustaka naskah beserta hasil pemetaannya ke dokumen di indeks."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: str | None
+    title: str | None
+    resolution: Resolution
+
+
+class RefsStatus(BaseModel):
+    """Keadaan indeks korpus ``./refs/`` (dibaca saja, tidak menulis indeks)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    index_path: Path
+    refs_dir: Path
+    stats: IndexStats
+    docs: list[SourceDoc] = Field(default_factory=list)
+    diff: DiskDiff | None = None
+    mapping: list[MappingRow] | None = None
+    warnings: list[str] = Field(default_factory=list)
+
+
+def run_index_refs(
+    refs_dir: Path = Path("refs"),
+    index_db: Path = DEFAULT_REFS_INDEX_PATH,
+    *,
+    force: bool = False,
+    on_progress: ProgressCallback | None = None,
+    use_fts: bool | None = None,
+) -> tuple[SyncResult, IndexStats]:
+    """Bangun/perbarui indeks PDF lokal ``refs_dir`` (100% lokal, tanpa jaringan)."""
+    index = RefsIndex(index_db, use_fts=use_fts)
+    result = RefsIndexer(index).sync(refs_dir, force=force, on_progress=on_progress)
+    return result, index.stats()
+
+
+def run_refs_status(
+    refs_dir: Path = Path("refs"),
+    index_db: Path = DEFAULT_REFS_INDEX_PATH,
+    *,
+    manuscript: Path | None = None,
+) -> RefsStatus:
+    """Baca status indeks; dengan ``manuscript``, petakan entri pustakanya ke dokumen indeks.
+
+    ``FileNotFoundError`` bila indeks belum ada (tidak pernah membuat berkas indeks baru).
+    """
+    index = RefsIndex(index_db)
+    if not index.exists():
+        raise FileNotFoundError(f"Indeks belum ada: {index_db}. Jalankan 'naskah-lint index-refs'.")
+    warnings: list[str] = []
+    diff: DiskDiff | None = None
+    if refs_dir.is_dir():
+        diff = RefsIndexer(index).diff(refs_dir)
+    else:
+        warnings.append(
+            f"Folder referensi tidak ditemukan: {refs_dir}; selisih dengan disk dilewati."
+        )
+    mapping: list[MappingRow] | None = None
+    if manuscript is not None:
+        document = select_parser(manuscript).parse(manuscript, "auto")
+        resolver = RefsResolver(index, refs_dir if refs_dir.is_dir() else None)
+        warnings.extend(resolver.warnings)
+        mapping = [
+            MappingRow(key=entry.citation_key, title=entry.title, resolution=resolution)
+            for entry, resolution in resolver.resolve_all(document.bibliography_entries)
+        ]
+    return RefsStatus(
+        index_path=index_db,
+        refs_dir=refs_dir,
+        stats=index.stats(),
+        docs=index.list_docs(),
+        diff=diff,
+        mapping=mapping,
+        warnings=warnings,
+    )
