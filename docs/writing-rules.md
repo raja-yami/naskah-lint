@@ -58,6 +58,7 @@ Ketentuan:
 - Gunakan tanda kutip tunggal untuk regex di YAML agar `\b` dan `\s` tidak ditafsirkan sebagai escape.
 - Pola `external_study`/`numeric_claim` sebaiknya spesifik. Pola yang terlalu longgar akan memperbanyak temuan palsu pada bagian hasil dan data sendiri.
 - `GROUND-002` (v0.2b) tidak memakai file pola YAML. Pengaturannya di profil: `checks.abstract_grounding` (bawaan `false`), `thresholds.abstract_grounding_min_score` (0,02), `thresholds.abstract_grounding_max_shared_terms` (1), `thresholds.abstract_grounding_max_issues` (15), dan `thresholds.abstract_max_requests` (60 permintaan jaringan per run).
+- `GROUND-003` dan `GROUND-004` (v0.3 langkah 6, `source_grounding`) juga tidak memakai file pola YAML dan hanya berjalan dengan `check --refs-dir`. Pengaturannya di profil: `checks.source_grounding` (bawaan `true`; `false` menonaktifkannya walau `--refs-dir` diberikan), `thresholds.source_grounding_max_issues` (30), `thresholds.source_grounding_min_quote_words` (5), dan `thresholds.source_grounding_fuzzy_ratio` (0,85; batas antara "mirip tetapi tidak identik" dan "tidak ditemukan"). Severity tetap: `GROUND-003` `WARNING`, `GROUND-004` `INFO`.
 - Pengecualian bagian naskah diatur di profil, bukan di file pola: `grounding_exempt_sections`, `grounding_exempt_numeric_sections` (hanya pemicu angka), dan `duplication_exempt_sections`. Isinya regex judul bagian (tidak peka huruf besar/kecil) dan berlaku juga untuk subbab di bawahnya. Ambang ada di `thresholds` (lihat [architecture.md](architecture.md)).
 
 ## Prinsip Pembuatan Aturan

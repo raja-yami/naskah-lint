@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +17,13 @@ from naskah_lint.analyzers.citation_sync import CitationSyncAnalyzer
 from naskah_lint.analyzers.internal_grounding import InternalGroundingAnalyzer
 from naskah_lint.analyzers.internal_similarity import InternalDuplicationAnalyzer
 from naskah_lint.analyzers.slop_linter import SlopLinter
-from naskah_lint.config import load_grounding_patterns, load_profile, resolve_rules_dir
+from naskah_lint.analyzers.source_grounding import SourceGroundingAnalyzer
+from naskah_lint.config import (
+    ProfileConfig,
+    load_grounding_patterns,
+    load_profile,
+    resolve_rules_dir,
+)
 from naskah_lint.models.schemas import AuditReport, Document, Issue
 from naskah_lint.parsers.base import BaseParser
 from naskah_lint.parsers.docx_parser import DocxParser
@@ -34,13 +41,8 @@ from naskah_lint.storage.refs_indexer import DiskDiff, ProgressCallback, RefsInd
 from naskah_lint.storage.refs_resolver import RefsResolver, Resolution
 
 STUB_CHECKS: dict[str, str] = {
-    "source_grounding": (
-        "pencocokan kutipan/angka/rumus ke ./refs/ (v0.3; indeks korpus sudah ada lewat "
-        "'index-refs', analyzer-nya belum)"
-    ),
     "similarity": (
-        "kemiripan lokal terhadap ./refs/ (v0.3; indeks korpus sudah ada lewat 'index-refs', "
-        "analyzer-nya belum)"
+        "kemiripan lokal terhadap ./refs/ (v0.3; indeks korpus sudah ada, analyzer-nya belum)"
     ),
     "claim_auditor": "audit klaim semantik (v0.3)",
 }
@@ -72,11 +74,16 @@ def run_check(
     abstract_grounding: bool = False,
     title_search: bool = False,
     refs_dir: Path | None = None,
+    refs_index_db: Path = DEFAULT_REFS_INDEX_PATH,
+    on_refs_progress: ProgressCallback | None = None,
 ) -> tuple[Document, AuditReport]:
     """Parse `path` and run all implemented analyzers for the given profile.
 
-    ``refs_dir`` (``--refs-dir``) BELUM AKTIF: folder tidak dibaca; bila diisi, laporan
-    memuat catatan status yang jujur (pemeriksaan isi PDF/kemiripan belum ada).
+    ``refs_dir`` (``--refs-dir``) mengaktifkan ``source_grounding`` (``GROUND-003`` kutipan
+    langsung, ``GROUND-004`` angka): indeks ``refs_index_db`` disinkronkan secara inkremental
+    lebih dulu (berkas yang tidak berubah dilewati), lalu kutipan dan angka pada kalimat
+    bersitasi dicocokkan ke PDF sumber yang terpetakan. Kemiripan (``similarity``) terhadap
+    folder ini belum tersedia. Tanpa ``refs_dir`` tidak ada berkas indeks yang disentuh.
 
     ``title_search=True`` (``--title-search``) menyalakan pencarian judul Crossref/OpenAlex
     untuk entri tanpa DOI pada run ini saja (butuh ``online``); profil YAML tidak diubah.
@@ -92,8 +99,6 @@ def run_check(
     issues: list[Issue] = []
     notes: list[str] = []
     metrics: dict[str, Any] = {}
-    if refs_dir is not None:
-        notes.append(refs_dir_inactive_note(refs_dir))
     if abstract_grounding:
         config.checks["abstract_grounding"] = True
         notes.append(
@@ -177,6 +182,19 @@ def run_check(
         metrics["abstract_cache_hits"] = fetched.cache_hits
         metrics["abstract_network_requests"] = fetched.network_requests
 
+    if refs_dir is not None:
+        issues.extend(
+            _run_source_grounding(
+                document,
+                config,
+                refs_dir,
+                refs_index_db,
+                notes,
+                metrics,
+                on_progress=on_refs_progress,
+            )
+        )
+
     for name, label in STUB_CHECKS.items():
         if config.checks.get(name):
             notes.append(
@@ -198,14 +216,76 @@ def run_check(
 
 
 def refs_dir_inactive_note(refs_dir: Path) -> str:
-    """Catatan status ``--refs-dir``: folder diterima tetapi TIDAK dibaca (belum aktif)."""
+    """Catatan status ``--refs-dir`` pada ``verify-refs``: folder diterima tetapi TIDAK dibaca."""
     return (
-        f"--refs-dir '{refs_dir}' belum aktif: folder ini tidak dibaca. Pemeriksaan isi "
-        "sumber (kutipan, angka, rumus) dan kemiripan terhadap PDF belum tersedia "
-        "(roadmap v0.3); GROUND-001 hanya memeriksa pola di dalam naskah ini. "
-        "Perintah 'index-refs' sudah bisa membangun indeks lokal ./refs/, tetapi 'check' "
-        "belum memakainya."
+        f"--refs-dir '{refs_dir}' belum aktif pada 'verify-refs': folder ini tidak dibaca. "
+        "Pemeriksaan kutipan langsung dan angka terhadap PDF sudah aktif di "
+        "'check --refs-dir'; 'verify-refs' hanya memverifikasi metadata daftar pustaka."
     )
+
+
+def _sync_summary(refs_dir: Path, result: SyncResult) -> str:
+    parts = [
+        f"{result.scanned} PDF dipindai",
+        f"{result.added} baru",
+        f"{result.updated} diperbarui",
+        f"{result.renamed} diganti nama",
+        f"{result.removed} dihapus dari indeks",
+        f"{result.unchanged} tidak berubah (dilewati)",
+    ]
+    return f"Indeks ./refs/ disinkronkan dari '{refs_dir}': " + ", ".join(parts) + "."
+
+
+def _run_source_grounding(
+    document: Document,
+    config: ProfileConfig,
+    refs_dir: Path,
+    index_db: Path,
+    notes: list[str],
+    metrics: dict[str, Any],
+    *,
+    on_progress: ProgressCallback | None,
+) -> list[Issue]:
+    """Sinkronkan indeks ``refs_dir`` lalu jalankan ``source_grounding``; galat ditulis ke notes."""
+    if not refs_dir.is_dir():
+        notes.append(
+            f"--refs-dir '{refs_dir}' bukan folder yang ada: source_grounding dilewati. "
+            "Tidak ada berkas yang dibaca."
+        )
+        return []
+    enabled = config.checks.get("source_grounding", True)
+    status = (
+        "GROUND-003 (kutipan langsung) dan GROUND-004 (angka) aktif"
+        if enabled
+        else "source_grounding dinonaktifkan oleh profil"
+    )
+    notes.append(
+        f"--refs-dir '{refs_dir}' aktif untuk source_grounding: {status}. Kemiripan "
+        "(similarity/patchwriting) terhadap folder ini belum tersedia (roadmap v0.3)."
+    )
+    try:
+        index = RefsIndex(index_db)
+        sync = RefsIndexer(index).sync(refs_dir, on_progress=on_progress)
+        notes.append(_sync_summary(refs_dir, sync))
+        notes.extend(sync.info_messages())
+        metrics["refs_scanned"] = sync.scanned
+        metrics["refs_reindexed"] = sync.added + sync.updated
+        metrics["refs_unchanged"] = sync.unchanged
+        if not enabled:
+            return []
+        resolver = RefsResolver(index, refs_dir)
+        notes.extend(resolver.warnings)
+        analyzer = SourceGroundingAnalyzer(index, resolver)
+        found = analyzer.analyze(document, config)
+    except (sqlite3.Error, OSError) as exc:
+        notes.append(
+            f"source_grounding dilewati: indeks '{index_db}' tidak bisa dipakai ({exc}). "
+            "Hapus berkas itu lalu jalankan 'naskah-lint index-refs' untuk membangun ulang."
+        )
+        return []
+    notes.extend(analyzer.last_notes)
+    metrics.update(analyzer.last_metrics)
+    return found
 
 
 def run_verify_refs(

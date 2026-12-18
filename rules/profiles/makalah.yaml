@@ -3,7 +3,7 @@ description: >
   Profil standar untuk makalah tugas kuliah, esai ilmiah, dan naskah artikel
   jurnal/prosiding. Mengaktifkan cek slop, sinkronisasi sitasi, verifikasi
   DOI/judul, serta audit draf mandiri (klaim tanpa sitasi dan duplikasi
-  internal). Pemeriksaan terhadap PDF di ./refs/ baru tersedia di v0.3.
+  internal). Pencocokan kutipan dan angka terhadap PDF di ./refs/ aktif dengan check --refs-dir (v0.3).
 
 languages:
   - id
@@ -67,7 +67,7 @@ checks:
   bib_verifier: true
   grounding_internal: true
   duplication_internal: true
-  source_grounding: false  # ./refs/ belum tersedia (v0.3)
+  source_grounding: true   # GROUND-003/004; hanya berjalan bila check --refs-dir diberikan
   similarity: false        # ./refs/ belum tersedia (v0.3)
   claim_auditor: false
   # GROUND-002 (v0.2b, opt-in): pakai abstrak dari cache lokal; ambil dari OpenAlex/

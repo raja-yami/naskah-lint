@@ -298,7 +298,7 @@ def test_all_profiles_declare_v02a_checks_and_stub_flags_off(rules_dir: Path) ->
         profile = load_profile(name, rules_dir)
         assert profile.checks["grounding_internal"] is True
         assert profile.checks["duplication_internal"] is True
-        assert profile.checks["source_grounding"] is False
+        assert profile.checks["source_grounding"] is True  # hanya berjalan dengan --refs-dir
         assert profile.checks["similarity"] is False
         assert profile.grounding_rule_files
 

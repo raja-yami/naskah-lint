@@ -33,19 +33,22 @@ def _flat(text: str) -> str:
     return re.sub(r"\s+", " ", text)
 
 
-def test_check_help_labels_refs_dir_as_inactive_and_not_read() -> None:
+def test_check_help_labels_refs_dir_honestly_and_verify_refs_stays_inactive() -> None:
     out = _flat(runner.invoke(app, ["check", "--help"]).output)
-    assert "BELUM AKTIF" in out and "TIDAK dibaca" in out
+    assert "Aktif untuk source_grounding" in out and "BELUM tersedia" in out
     out = _flat(runner.invoke(app, ["verify-refs", "--help"]).output)
     assert "BELUM AKTIF" in out and "TIDAK dibaca" in out
 
 
-def test_report_notes_state_that_refs_dir_is_not_read(tmp_path: Path) -> None:
+def test_report_notes_state_what_refs_dir_does_and_does_not_do(tmp_path: Path) -> None:
     doc = tmp_path / "n.md"
     doc.write_text(_DOC, encoding="utf-8")
-    _d, report = run_check(doc, "makalah", refs_dir=tmp_path / "pdf_saya")
-    [note] = [n for n in report.notes if "--refs-dir" in n]
-    assert "belum aktif" in note and "tidak dibaca" in note and "GROUND-001" in note
+    refs = tmp_path / "pdf_saya"
+    refs.mkdir()
+    _d, report = run_check(doc, "makalah", refs_dir=refs, refs_index_db=tmp_path / "i.sqlite")
+    [note] = [n for n in report.notes if n.startswith("--refs-dir")]
+    assert "aktif untuk source_grounding" in note and "GROUND-003" in note
+    assert "similarity" in note and "belum tersedia" in note
     _d, plain = run_check(doc, "makalah")
     assert not any("--refs-dir" in n for n in plain.notes)
 
@@ -60,11 +63,22 @@ def test_cli_run_with_refs_dir_puts_the_status_note_into_the_json_report(
     out = tmp_path / "r.json"
     result = runner.invoke(
         app,
-        ["check", str(doc), "--profile", "makalah", "--refs-dir", str(refs), "--json", str(out)],
+        [
+            "check",
+            str(doc),
+            "--profile",
+            "makalah",
+            "--refs-dir",
+            str(refs),
+            "--index-db",
+            str(tmp_path / "i.sqlite"),
+            "--json",
+            str(out),
+        ],
     )
     assert result.exit_code == 0, result.output
     data = json.loads(out.read_text(encoding="utf-8"))
-    assert any("--refs-dir" in n and "tidak dibaca" in n for n in data["notes"])
+    assert any("--refs-dir" in n and "similarity" in n for n in data["notes"])
 
 
 def test_ground_001_message_is_honest_heuristic_not_source_verification(tmp_path: Path) -> None:

@@ -5,7 +5,7 @@ description: >
   modul/referensi dasar. Data pengamatan, prosedur, dan hasil ukur dianggap
   milik penulis sehingga tidak diperiksa sebagai klaim tanpa sitasi, dan
   prosedur yang berulang antar percobaan tidak dianggap duplikasi.
-  Pencocokan angka terhadap modul di ./refs/ baru tersedia di v0.3.
+  Pencocokan angka terhadap modul di ./refs/ aktif dengan check --refs-dir (v0.3).
 
 languages:
   - id
@@ -75,7 +75,7 @@ checks:
   bib_verifier: false
   grounding_internal: true
   duplication_internal: true
-  source_grounding: false  # ./refs/ belum tersedia (v0.3)
+  source_grounding: true   # GROUND-003/004; hanya berjalan bila check --refs-dir diberikan
   similarity: false        # ./refs/ belum tersedia (v0.3)
   claim_auditor: false
   # GROUND-002 (v0.2b, opt-in): pakai abstrak dari cache lokal; ambil dari OpenAlex/

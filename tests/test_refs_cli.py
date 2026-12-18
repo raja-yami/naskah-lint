@@ -48,7 +48,7 @@ def test_index_refs_builds_the_index_incrementally_and_reports_info(tmp_path: Pa
     assert "2 PDF dipindai, 2 baru" in out
     assert "INFO: 1 PDF tanpa lapisan teks" in out and "OCR belum didukung" in out
     assert "tidak ada data dikirim keluar" in out
-    assert "belum dipakai oleh 'check' atau 'verify-refs'" in out
+    assert "dipakai oleh 'check --refs-dir'" in out and "belum oleh 'verify-refs'" in out
     assert db.is_file()
 
     again = _flat(runner.invoke(app, args).output)
@@ -146,27 +146,43 @@ def test_refs_index_is_a_separate_file_from_the_crossref_cache(tmp_path: Path) -
     assert "metadata_cache" not in names and "source_docs" in names
 
 
-def test_check_still_does_not_read_refs_dir_and_labels_stay_honest(tmp_path: Path) -> None:
+def test_check_uses_the_index_only_with_refs_dir_and_verify_refs_stays_inactive(
+    tmp_path: Path,
+) -> None:
     refs = _make_refs(tmp_path)
     db = tmp_path / "idx.sqlite"
     doc = tmp_path / "naskah.md"
     doc.write_text(MANUSCRIPT, encoding="utf-8")
-    _d, report = run_check(doc, "makalah", refs_dir=refs)
-    [note] = [n for n in report.notes if "--refs-dir" in n]
-    assert "belum aktif" in note and "tidak dibaca" in note and "index-refs" in note
-    assert "belum memakainya" in note
-    assert not db.exists(), "check tidak boleh membuat atau membaca indeks korpus"
+    _d, plain = run_check(doc, "makalah", refs_index_db=db)
+    assert not any("--refs-dir" in n for n in plain.notes)
+    assert not db.exists(), "tanpa --refs-dir, check tidak boleh membuat atau membaca indeks"
+    _d, report = run_check(doc, "makalah", refs_dir=refs, refs_index_db=db)
+    [note] = [n for n in report.notes if n.startswith("--refs-dir")]
+    assert "aktif untuk source_grounding" in note and "similarity" in note
+    assert db.exists()
     out = _flat(runner.invoke(app, ["check", "--help"]).output)
-    assert "BELUM AKTIF" in out and "TIDAK dibaca" in out and "index-refs" in out
+    assert "Aktif untuk source_grounding" in out and "BELUM tersedia" in out
     out = _flat(runner.invoke(app, ["verify-refs", "--help"]).output)
     assert "BELUM AKTIF" in out and "TIDAK dibaca" in out
     json_out = tmp_path / "r.json"
     res = runner.invoke(
-        app, ["check", str(doc), "-p", "makalah", "--refs-dir", str(refs), "--json", str(json_out)]
+        app,
+        [
+            "check",
+            str(doc),
+            "-p",
+            "makalah",
+            "--refs-dir",
+            str(refs),
+            "--index-db",
+            str(db),
+            "--json",
+            str(json_out),
+        ],
     )
     assert res.exit_code == 0, res.output
     data = json.loads(json_out.read_text(encoding="utf-8"))
-    assert any("tidak dibaca" in n for n in data["notes"])
+    assert any("aktif untuk source_grounding" in n for n in data["notes"])
 
 
 def test_command_listing_mentions_the_new_commands() -> None:

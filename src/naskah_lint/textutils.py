@@ -85,6 +85,24 @@ def split_sentences(text: str) -> list[str]:
     return sentences
 
 
+def sentence_spans(text: str) -> list[tuple[int, int]]:
+    """Rentang ``(awal, akhir)`` tiap kalimat pada ``text`` TANPA mengubah spasi (offset asli).
+
+    Memakai aturan batas dan singkatan yang sama dengan ``split_sentences``; berguna untuk
+    menghubungkan posisi karakter (mis. sitasi) dengan kalimatnya.
+    """
+    spans: list[tuple[int, int]] = []
+    start = 0
+    for match in _BOUNDARY.finditer(text):
+        if _ends_with_abbreviation(text[start : match.end(1)]):
+            continue
+        spans.append((start, match.end(1)))
+        start = match.end()
+    if text[start:].strip():
+        spans.append((start, len(text)))
+    return spans
+
+
 def sentence_length_stats(sentences: list[str]) -> tuple[int, float, float]:
     """Return (sentence_count, mean_words, population_std_dev_words)."""
     lengths = [count_words(s) for s in sentences if s.strip()]

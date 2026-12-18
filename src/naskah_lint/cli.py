@@ -105,15 +105,22 @@ def check(
         "--rules-dir",
         help="Folder aturan YAML. Bawaan: ./rules, lalu folder rules di repositori.",
     ),
-    refs_dir: Path = typer.Option(
-        Path("refs"),
+    refs_dir: Path | None = typer.Option(
+        None,
         "--refs-dir",
         "-r",
         help=(
-            "[BELUM AKTIF, folder TIDAK dibaca] Folder PDF referensi lokal untuk pemeriksaan "
-            "isi sumber dan kemiripan (roadmap v0.3). Flag diterima agar skrip tidak rusak. "
-            "Indeks korpus dibangun terpisah lewat 'index-refs' (belum dipakai oleh 'check')."
+            "[Aktif untuk source_grounding] Folder PDF referensi lokal. Indeks disinkronkan "
+            "otomatis dan inkremental (berkas yang tidak berubah dilewati), lalu kutipan "
+            "langsung (GROUND-003) dan angka (GROUND-004) pada kalimat bersitasi dicocokkan ke "
+            "PDF sumbernya, 100% lokal. Kemiripan/patchwriting terhadap folder ini BELUM tersedia. "
+            "Tanpa flag ini folder tidak dibaca."
         ),
+    ),
+    refs_index_db: Path = typer.Option(
+        DEFAULT_REFS_INDEX_PATH,
+        "--index-db",
+        help="Path indeks SQLite korpus lokal yang dipakai bersama --refs-dir.",
     ),
     online: bool = typer.Option(
         False,
@@ -164,11 +171,15 @@ def check(
             "[yellow]Peringatan:[/yellow] --semantic belum diimplementasikan (roadmap v0.3). "
             "Flag diabaikan."
         )
-    if refs_dir != Path("refs") or refs_dir.exists():
+    if refs_dir is not None and not refs_dir.is_dir():
         err_console.print(
-            "[yellow]Catatan:[/yellow] --refs-dir belum aktif: folder ini tidak dibaca "
-            "(pemeriksaan kutipan, rumus, dan kemiripan terhadap PDF belum tersedia)."
+            f"[red]Error:[/red] Folder referensi tidak ditemukan: {refs_dir}. "
+            "Buat folder dan isi dengan PDF, atau jalankan 'init'."
         )
+        raise typer.Exit(code=1)
+
+    def progress(done: int, total: int, name: str) -> None:
+        err_console.print(f"[dim]({done}/{total}) mengindeks {escape(name)}[/dim]")
 
     try:
         _document, report = run_check(
@@ -180,7 +191,9 @@ def check(
             cache_db=cache_db,
             abstract_grounding=abstract_grounding,
             title_search=title_search,
-            refs_dir=(refs_dir if (refs_dir != Path("refs") or refs_dir.exists()) else None),
+            refs_dir=refs_dir,
+            refs_index_db=refs_index_db,
+            on_refs_progress=progress,
         )
     except FileNotFoundError as exc:
         available = ", ".join(list_profiles(resolve_rules_dir(rules_dir))) or "-"
@@ -306,8 +319,9 @@ def index_refs(
         raise typer.Exit(code=1) from exc
     render_sync(console, result, stats)
     console.print(
-        "[yellow]Catatan:[/yellow] indeks ini belum dipakai oleh 'check' atau 'verify-refs' "
-        "(pemeriksaan kutipan/angka/rumus dan kemiripan terhadap PDF menyusul di v0.3)."
+        "[yellow]Catatan:[/yellow] indeks ini dipakai oleh 'check --refs-dir' (disinkronkan "
+        "otomatis di sana), belum oleh 'verify-refs'. Kemiripan terhadap PDF dan pemeriksaan "
+        "rumus belum tersedia (roadmap v0.3)."
     )
 
 
