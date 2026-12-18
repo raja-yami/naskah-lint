@@ -133,7 +133,14 @@ def test_inline_key_wins_over_footnote_fallback() -> None:
     "name",
     ["kontrol_duplikasi", "laporan_praktikum_teknik", "makalah_hukum_footnote", "makalah_sosial"],
 )
-def test_parity_with_source_grounding_number_units(name: str, tmp_path: Path) -> None:
+def test_sanity_no_diff_on_corpus_without_inline_numeric_sentences(
+    name: str, tmp_path: Path
+) -> None:
+    """Sanity saja: tidak ada selisih pada fixture yang (saat ini) tanpa kalimat berangka inline.
+
+    Kedua himpunan kosong pada fixture ini, jadi tes ini BUKAN bukti paritas angka. Paritas
+    bermakna diuji oleh ``test_parity_with_synthetic_numeric_manuscript``.
+    """
     path = CORPUS / f"{name}.md"
     document = select_parser(path).parse(path, "id")
     index = RefsIndex(tmp_path / "refs.sqlite")
@@ -148,3 +155,91 @@ def test_parity_with_source_grounding_number_units(name: str, tmp_path: Path) ->
         if claim_numbers(s.masked)
     }
     assert actual == expected
+
+
+# ---- paritas non-vakum dengan naskah sintetis -------------------------------------------------
+
+S_A = "Sebanyak 45,5 persen responden setuju dengan kebijakan itu (Sari, 2020)."
+S_B = "Kenaikan sebesar 12 persen tercatat dalam dua studi (Sari, 2020; Putra, 2019)."
+S_C = "Pendekatan ini banyak dipakai dalam penelitian pendidikan (Putra, 2019)."
+S_D = "Teori itu dibahas oleh Sari (2020)."
+S_E = "Sebanyak 300 siswa mengikuti survei tersebut di tiga sekolah."
+S_F1 = "Hasil awal menunjukkan 75 persen peserta lulus."
+S_F2 = "Angka ini sejalan dengan 60 persen temuan terdahulu (Putra, 2019)."
+S_G = 'Sari (2020) menyebut "angka putus sekolah turun 8 persen" dalam laporannya.'
+S_I = "Rata-rata nilai ujian mencapai 7,8 pada kelompok eksperimen (Putra, 2019)."
+S_H = "Sengketa tanah meningkat sebesar 35 persen dalam satu dekade."
+
+_BIB = (
+    "## Daftar Pustaka\n"
+    "Sari, D. (2020). Media sosial dan remaja. Jurnal Pendidikan Sosial, 4(1), 1-12.\n"
+    "Putra, A. (2019). Waktu layar dan belajar mandiri. Jurnal Psikologi Remaja, 3(2), 20-31.\n"
+)
+
+
+def _synthetic_manuscript(*, with_footnote: bool) -> str:
+    body = [
+        "# Naskah Uji",
+        "## Pembahasan",
+        S_A,
+        S_B,
+        S_C,
+        S_D,
+        S_E,
+        f"{S_F1} {S_F2}",
+        S_G,
+        S_I,
+    ]
+    if with_footnote:
+        body.append(S_H + "[^1]")
+    text = "\n\n".join(body) + "\n\n" + _BIB
+    if with_footnote:
+        text += "\n[^1]: Lihat Sari (2020), hlm. 14.\n"
+    return text
+
+
+def _parse_synthetic(
+    tmp_path: Path, *, with_footnote: bool
+) -> tuple[Document, SourceGroundingAnalyzer]:
+    path = tmp_path / "naskah.md"
+    path.write_text(_synthetic_manuscript(with_footnote=with_footnote), encoding="utf-8")
+    document = select_parser(path).parse(path, "id")
+    index = RefsIndex(tmp_path / "refs.sqlite")
+    return document, SourceGroundingAnalyzer(index, RefsResolver(index, tmp_path))
+
+
+def test_parity_with_synthetic_numeric_manuscript(tmp_path: Path) -> None:
+    from naskah_lint.analyzers.source_grounding import _Stats
+
+    document, analyzer = _parse_synthetic(tmp_path, with_footnote=False)
+    _quotes, number_units = analyzer._units(document, _Stats())
+    b = {(unit.sentence, tuple(unit.keys)) for unit in number_units}
+    cited = cited_sentences(document, footnote_fallback=False)
+    a = {(normalize_ws(s.text), s.keys) for s in cited if claim_numbers(s.masked)}
+
+    assert len(a) >= 4, f"tes vakum: hanya {len(a)} kalimat berangka bersitasi: {sorted(a)}"
+    assert a == b
+    cited_texts = {normalize_ws(s.text) for s in cited}
+    assert {sentence for sentence, _ in a} <= cited_texts
+    assert S_C in cited_texts
+    assert S_C not in {sentence for sentence, _ in a}
+    for absent in (S_D, S_E, S_F1):
+        assert absent not in {sentence for sentence, _ in a | b}
+    assert (S_B, ("sari2020", "putra2019")) in a
+    assert (S_F2, ("putra2019",)) in a  # kunci hanya milik kalimat kedua
+    assert (S_A, ("sari2020",)) in a
+    assert (S_I, ("putra2019",)) in a
+    # (g) angka hanya di dalam kutipan langsung: tersamar, jadi bukan kalimat berangka
+    assert S_G in cited_texts
+    assert S_G not in {sentence for sentence, _ in a | b}
+
+
+def test_footnote_fallback_on_synthetic_manuscript(tmp_path: Path) -> None:
+    document, _analyzer = _parse_synthetic(tmp_path, with_footnote=True)
+    without = {normalize_ws(s.text): s.keys for s in cited_sentences(document)}
+    assert S_H not in without
+    with_fb = {
+        normalize_ws(s.text): s.keys for s in cited_sentences(document, footnote_fallback=True)
+    }
+    assert S_H in with_fb
+    assert len(with_fb[S_H]) == 1
