@@ -16,6 +16,7 @@ from naskah_lint.analyzers.claim_retrieval import (
     _content_terms,
     _key_names,
     _narrative_names,
+    detect_document_language,
     find_back_matter_anchor,
     find_back_matter_heading,
     query_number_variants,
@@ -98,17 +99,22 @@ def id_pdf(*pages: str) -> list[list[str]]:
 
 
 class SpyIndex(RefsIndex):
-    """Indeks pembungkus yang mencatat pemanggilan ``search``."""
+    """Indeks pembungkus yang mencatat pemanggilan ``search`` dan ``front_matter``."""
 
     def __init__(self, path: Path) -> None:
         super().__init__(path)
         self.search_calls = 0
+        self.front_matter_calls = 0
 
     def search(
         self, query: str, *, limit: int = 10, doc_ids: Sequence[int] | None = None
     ) -> list[ChunkHit]:
         self.search_calls += 1
         return super().search(query, limit=limit, doc_ids=doc_ids)
+
+    def front_matter(self, max_page: int = 2) -> dict[int, list[tuple[str, str]]]:
+        self.front_matter_calls += 1
+        return super().front_matter(max_page=max_page)
 
 
 class FakeTranslator:
@@ -621,3 +627,181 @@ def test_back_matter_heading_returns_ord_and_line() -> None:
     assert found is not None and found[0] == 8 and len(found[1]) <= 80
     assert found[1] == long_line
     assert find_back_matter_heading(_chunks_with("Tanpa judul.\nBaris."), min_fraction=0.4) is None
+
+
+# ---- 22. detect_document_language (paket 5) ---------------------------------------------------
+_ID_ABSTRACT = (
+    "Kajian ini dilakukan untuk mengamati variasi suhu yang terjadi pada bahan uji dan hasil "
+    "yang dicatat oleh tim peneliti di laboratorium serta dampak yang dapat muncul dalam proses "
+    "tersebut karena faktor lingkungan yang telah diukur pada setiap tahap pengujian bagi "
+    "pengembangan metode baru yang lebih baik untuk aplikasi industri dengan pengawasan ketat."
+)
+_EN_BODY = (
+    "The experimental protocol was designed to verify the stability of the reaction under "
+    "controlled temperature and pressure in the laboratory for the researchers who are "
+    "evaluating the catalyst performance across multiple trials and conditions."
+)
+_EN_BIO = (
+    "Anaerobic fermentation by yeast converts biomass into bioethanol with increased "
+    "efficiency under oxygen free conditions in the reactor."
+)
+_EN_CLAIM_PLAIN = (
+    "The anaerobic fermentation by yeast increases the conversion of biomass into bioethanol "
+    "when the reaction occurs under oxygen free conditions in the laboratory (Sari, 2020)."
+)
+
+
+def test_detect_document_language_body_over_bilingual_front() -> None:
+    id_body = f"{ID_FRONT} {BIO_PAGE}"
+    chunks_id = [stored(0, EN_FRONT), stored(1, EN_FRONT)] + [
+        stored(i, id_body) for i in range(2, 8)
+    ]
+    assert detect_document_language(chunks_id) == "id"
+    assert detect_document_language(list(reversed(chunks_id))) == "id"
+
+    chunks_en = [stored(0, id_body), stored(1, id_body)] + [
+        stored(i, EN_FRONT) for i in range(2, 8)
+    ]
+    assert detect_document_language(chunks_en) == "en"
+
+    mixed = [stored(i, f"{ID_FRONT} {BIO_PAGE} {EN_FRONT}") for i in range(8)]
+    assert detect_document_language(mixed) == "auto"
+
+
+@pytest.mark.parametrize("heading", ["References", "Daftar Pustaka"])
+def test_detect_document_language_excludes_back_matter(heading: str) -> None:
+    id_body = f"{ID_FRONT} {BIO_PAGE}"
+    chunks = [stored(i, id_body) for i in range(4)]
+    chunks.append(stored(4, f"Akhir pembahasan.\n{heading}\n{EN_FRONT}"))
+    chunks.extend(stored(i, f"{EN_FRONT} {EN_FRONT} {EN_FRONT}") for i in range(5, 10))
+    assert detect_document_language(chunks) == "id"
+
+
+def test_detect_document_language_short_fallback_empty_and_determinism() -> None:
+    assert detect_document_language([]) == "auto"
+
+    short = [stored(0, ID_FRONT), stored(1, BIO_PAGE)]
+    assert detect_document_language(short) == "id"
+
+    sparse_middle = [
+        stored(0, ID_FRONT),
+        stored(1, "Alpha beta gamma delta 100."),
+        stored(2, "Epsilon zeta eta theta 200."),
+        stored(3, BIO_PAGE),
+    ]
+    assert detect_document_language(sparse_middle) == "id"
+    assert detect_document_language(sparse_middle) == detect_document_language(sparse_middle)
+
+
+_ID_BODY_PAGES = (
+    "Pendahuluan penelitian ini menguraikan latar belakang masalah energi terbarukan yang "
+    "semakin mendesak untuk dikaji oleh para akademisi di Indonesia dan seluruh dunia.",
+    "Tinjauan pustaka memaparkan berbagai teori dasar serta temuan sebelumnya dari sejumlah "
+    "jurnal ilmiah yang relevan dengan topik pengembangan bahan bakar hayati modern.",
+    "Metodologi percobaan dirancang secara bertahap agar setiap variabel dapat diamati dengan "
+    "cermat oleh tim peneliti di dalam laboratorium kimia terpadu.",
+    "Pengukuran suhu dan tekanan dilakukan berkala selama reaksi berlangsung untuk memastikan "
+    "bahwa kondisi operasi tetap berada pada rentang yang telah ditetapkan.",
+    "Analisis data menunjukkan adanya peningkatan efisiensi yang cukup berarti apabila proses "
+    "berjalan tanpa gangguan oksigen dari lingkungan luar reaktor.",
+    "Pembahasan hasil membandingkan capaian percobaan dengan kajian terdahulu yang pernah "
+    "diterbitkan oleh kelompok peneliti lain di kawasan Asia Tenggara.",
+    "Evaluasi kelayakan teknis memberikan gambaran mengenai peluang penerapan metode ini pada "
+    "skala industri menengah yang membutuhkan pasokan energi stabil.",
+    "Kesimpulan merangkum temuan utama serta saran bagi penelitian lanjutan yang akan menguji "
+    "kestabilan katalis dalam jangka waktu lebih panjang.",
+)
+
+
+def _bilingual_id_pdf() -> list[list[str]]:
+    en_abs2 = (
+        "This paper investigates how the catalyst behaves when the system operates under "
+        "different thermal regimes that were recorded during the trials by the researchers who "
+        "have analyzed the data from the laboratory."
+    )
+    id_abs2 = (
+        "Makalah ini meneliti bagaimana katalis bekerja ketika sistem beroperasi pada kondisi "
+        "suhu berbeda yang telah dicatat selama pengujian oleh para peneliti yang menganalisis "
+        "data dari laboratorium."
+    )
+    pages = [
+        [f"Abstrak satu. {EN_FRONT}", f"Ringkasan satu. {_ID_ABSTRACT}"],
+        [f"Abstrak dua. {en_abs2}", f"Ringkasan dua. {id_abs2}"],
+    ]
+    for idx, prose in enumerate(_ID_BODY_PAGES):
+        if idx == 4:
+            pages.append([f"{prose} {big_filler(idx + 3)}", BIO_PAGE])
+        else:
+            pages.append([f"{prose} {big_filler(idx + 3)}"])
+    pages.append(
+        [
+            "Daftar Pustaka",
+            f"Smith, J. (2020). {EN_FRONT}",
+            f"Brown, K. (2021). {en_abs2}",
+        ]
+    )
+    return pages
+
+
+def test_bilingual_front_id_pdf_cross_lingual_with_en_claim(tmp_path: Path) -> None:
+    refs = tmp_path / "refs"
+    refs.mkdir()
+    write_text_pdf(refs / "jurnal_id.pdf", _bilingual_id_pdf())
+    spy = SpyIndex(tmp_path / "refs.sqlite")
+    RefsIndexer(spy).sync(refs)
+    did = doc_id_of(spy, "jurnal_id.pdf")
+    anchor = find_back_matter_anchor(spy.chunks_for_doc(did), min_fraction=0.4)
+    assert anchor is not None
+
+    no_trans = LexicalRetriever(spy).retrieve(make_claim(_EN_CLAIM_PLAIN), [did], top_k=3)
+    assert (no_trans.status, no_trans.reason) == ("empty", "cross_lingual_no_query")
+    assert spy.search_calls == 0
+
+    translator = FakeTranslator("fermentasi anaerobik biomassa bioetanol ragi")
+    res = LexicalRetriever(spy, translator=translator).retrieve(
+        make_claim(_EN_CLAIM_PLAIN), [did], top_k=3
+    )
+    assert len(translator.calls) == 1
+    assert translator.calls[0][1] == "id"
+    assert "fermentasi anaerobik biomassa bioetanol ragi" in res.queries
+    assert res.status == "ok"
+    assert res.evidence[0].ord < anchor
+    assert "bioetanol" in res.evidence[0].text
+    assert spy.front_matter_calls == 0
+
+
+def test_pure_english_doc_with_english_claim_skips_translator(tmp_path: Path) -> None:
+    pages = [
+        [f"Abstract {i}. {EN_FRONT}", f"Section {i}. {_EN_BODY}", big_filler(20 + i)]
+        for i in range(4)
+    ]
+    pages.insert(2, [f"Results section. {_EN_BODY} {_EN_BIO}", big_filler(29)])
+    pages.append(["References", f"Lee, M. (2021). {EN_FRONT}"])
+    index = build_index(tmp_path, {"en_pure.pdf": pages})
+    did = doc_id_of(index, "en_pure.pdf")
+    translator = FakeTranslator("terjemahan tidak boleh dipakai")
+    res = LexicalRetriever(index, translator=translator).retrieve(
+        make_claim(_EN_CLAIM_PLAIN), [did], top_k=2
+    )
+    assert res.status == "ok"
+    assert translator.calls == []
+
+
+def test_retriever_never_calls_front_matter(tmp_path: Path) -> None:
+    refs = tmp_path / "refs"
+    refs.mkdir()
+    write_text_pdf(refs / "id.pdf", id_pdf(BIO_PAGE))
+    write_text_pdf(refs / "en.pdf", [[EN_FRONT, _EN_BIO, big_filler(40)]])
+    write_text_pdf(refs / "bi.pdf", _bilingual_id_pdf())
+    spy = SpyIndex(tmp_path / "refs.sqlite")
+    RefsIndexer(spy).sync(refs)
+    id_doc = doc_id_of(spy, "id.pdf")
+    en_doc = doc_id_of(spy, "en.pdf")
+    bi_doc = doc_id_of(spy, "bi.pdf")
+    retriever = LexicalRetriever(spy, translator=FakeTranslator("bioetanol ragi"))
+
+    retriever.retrieve(make_claim(ID_CLAIM), [id_doc], top_k=2)
+    retriever.retrieve(make_claim(ID_CLAIM), [en_doc], top_k=2)
+    retriever.retrieve(make_claim(_EN_CLAIM_PLAIN), [bi_doc], top_k=2)
+    retriever.retrieve(make_claim("Yang dan untuk dengan."), [id_doc], top_k=2)
+    assert spy.front_matter_calls == 0

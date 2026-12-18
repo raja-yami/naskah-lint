@@ -744,3 +744,122 @@ def test_load_translations_template_and_legacy(
     rec_leg = next(c for c in res_leg["configs"] if c["translation"] == "recorded")
     assert rec_tpl["metrics"] == rec_leg["metrics"]
     assert rec_tpl["items"] == rec_leg["items"]
+
+
+# ---- 17. deteksi bahasa dari isi tubuh & anchor_report.doc_lang --------------------------------
+def test_eval_bilingual_front_detects_body_lang_and_anchor_report_doc_lang(
+    tmp_path: Path, env: Path
+) -> None:
+    id_abstract = (
+        "Kajian ini dilakukan untuk mengamati variasi suhu yang terjadi pada bahan uji dan hasil "
+        "yang dicatat oleh tim peneliti di laboratorium serta dampak yang dapat muncul dalam "
+        "proses tersebut karena faktor lingkungan yang telah diukur pada setiap tahap pengujian "
+        "bagi pengembangan metode baru yang lebih baik untuk aplikasi industri dengan pengawasan."
+    )
+    en_abs2 = (
+        "This paper investigates how the catalyst behaves when the system operates under "
+        "different thermal regimes that were recorded during the trials by the researchers who "
+        "have analyzed the data from the laboratory."
+    )
+    id_abs2 = (
+        "Makalah ini meneliti bagaimana katalis bekerja ketika sistem beroperasi pada kondisi "
+        "suhu berbeda yang telah dicatat selama pengujian oleh para peneliti yang menganalisis "
+        "data dari laboratorium."
+    )
+    id_body_pages = (
+        "Pendahuluan penelitian ini menguraikan latar belakang masalah energi terbarukan yang "
+        "semakin mendesak untuk dikaji oleh para akademisi di Indonesia dan seluruh dunia.",
+        "Tinjauan pustaka memaparkan berbagai teori dasar serta temuan sebelumnya dari sejumlah "
+        "jurnal ilmiah yang relevan dengan topik pengembangan bahan bakar hayati modern.",
+        "Metodologi percobaan dirancang secara bertahap agar setiap variabel dapat diamati dengan "
+        "cermat oleh tim peneliti di dalam laboratorium kimia terpadu.",
+        "Pengukuran suhu dan tekanan dilakukan berkala selama reaksi berlangsung untuk memastikan "
+        "bahwa kondisi operasi tetap berada pada rentang yang telah ditetapkan.",
+        "Analisis data menunjukkan adanya peningkatan efisiensi yang cukup berarti apabila proses "
+        "berjalan tanpa gangguan oksigen dari lingkungan luar reaktor.",
+        "Pembahasan hasil membandingkan capaian percobaan dengan kajian terdahulu yang pernah "
+        "diterbitkan oleh kelompok peneliti lain di kawasan Asia Tenggara.",
+        "Evaluasi kelayakan teknis memberikan gambaran mengenai peluang penerapan metode ini pada "
+        "skala industri menengah yang membutuhkan pasokan energi stabil.",
+        "Kesimpulan merangkum temuan utama serta saran bagi penelitian lanjutan yang akan menguji "
+        "kestabilan katalis dalam jangka waktu lebih panjang.",
+    )
+    en_body_pages = (
+        "The introduction outlines the background of renewable energy challenges that are "
+        "increasingly urgent for researchers in universities and industry across the world.",
+        "The literature review summarizes foundational theories and previous findings from "
+        "peer reviewed journals that are relevant to modern biofuel development.",
+        "Experimental procedures were designed in stages so that every variable could be "
+        "monitored closely by the research team inside the chemistry laboratory.",
+        "Temperature and pressure measurements were recorded periodically during the reaction "
+        "to verify that operating conditions remained within the target interval.",
+        "Data analysis demonstrates a substantial efficiency gain whenever the process runs "
+        "without oxygen interference from the surrounding environment.",
+        "The discussion compares experimental outcomes with earlier investigations that were "
+        "published by other groups working in related chemical engineering fields.",
+        "Technical feasibility evaluation provides insight into scaling this method for "
+        "industrial plants that require a steady fuel supply throughout the year.",
+        "The conclusion summarizes main findings and recommendations for future work that "
+        "will test catalyst stability over longer operating cycles.",
+    )
+    biling_id = [
+        [f"Abstrak satu. {EN_FRONT}", f"Ringkasan satu. {id_abstract}"],
+        [f"Abstrak dua. {en_abs2}", f"Ringkasan dua. {id_abs2}"],
+        *[
+            [f"{prose} {filler(102 + i)}"] + ([BIO_ID] if i == 5 else [])
+            for i, prose in enumerate(id_body_pages)
+        ],
+        ["Daftar Pustaka", f"Smith, J. (2020). {EN_FRONT}", f"Brown, K. (2021). {en_abs2}"],
+    ]
+    biling_en = [
+        [f"Abstract one. {EN_FRONT}", f"Summary one. {id_abstract}"],
+        [f"Abstract two. {en_abs2}", f"Summary two. {id_abs2}"],
+        *[
+            [f"{prose} {filler(112 + i)}"] + ([BIO_EN] if i == 5 else [])
+            for i, prose in enumerate(en_body_pages)
+        ],
+        ["References", f"Sari, R. (2020). {ID_FRONT}", f"Putra, A. (2021). {id_abs2}"],
+    ]
+    write_text_pdf(env / "id" / "biling_id.pdf", biling_id)
+    write_text_pdf(env / "en" / "biling_en.pdf", biling_en)
+
+    gold = write_gold(
+        tmp_path / "g.yaml",
+        [
+            item(
+                id="bi_id",
+                pair="en-id",
+                claim=CLAIM_EN,
+                pdf="id/biling_id.pdf",
+                gold_pages=[8],
+            ),
+            item(
+                id="bi_en",
+                pair="id-en",
+                claim=CLAIM_ID_LONG,
+                pdf="en/biling_en.pdf",
+                gold_pages=[8],
+            ),
+        ],
+    )
+    code, data = run(tmp_path, gold, env)
+    assert code == 0 and data is not None
+    assert by_id(data, "bi_id")["doc_lang"] == "id"
+    assert by_id(data, "bi_en")["doc_lang"] == "en"
+
+    report = data["anchor_report"]
+    expected_keys = {
+        "n_chunks",
+        "anchor_ord",
+        "anchor_fraction",
+        "anchor_heading",
+        "flagged_chunks",
+        "reference_like_chunks",
+        "doc_lang",
+    }
+    assert len(report) == 2
+    for entry in report.values():
+        assert set(entry) == expected_keys
+    by_name = {name.split("-", 1)[1]: entry for name, entry in report.items()}
+    assert by_name["biling_id.pdf"]["doc_lang"] == "id"
+    assert by_name["biling_en.pdf"]["doc_lang"] == "en"

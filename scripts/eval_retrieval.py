@@ -51,7 +51,7 @@ Kunci JSON keluaran:
   cuplikan teks hanya dicetak di terminal, tidak pernah masuk JSON. JSON tidak memuat teks
   klaim, teks bukti, maupun cuplikan PDF.
 * ``anchor_report``: per PDF target ``{n_chunks, anchor_ord, anchor_fraction, anchor_heading,
-  flagged_chunks, reference_like_chunks}``.
+  flagged_chunks, reference_like_chunks, doc_lang}``.
 * ``gold_warnings``: daftar peringatan ``"<id>: <jenis>"``.
 * ``check`` (hanya dengan ``--check``): ``{provisional, thresholds, passed, failures}``.
 
@@ -87,6 +87,7 @@ from naskah_lint.analyzers.abstract_grounding import neutral_markers
 from naskah_lint.analyzers.claim_retrieval import (
     Evidence,
     LexicalRetriever,
+    detect_document_language,
     find_back_matter_heading,
     reference_density,
 )
@@ -110,9 +111,6 @@ CROSS_PAIRS = ("id-en", "en-id")
 SAME_PAIRS = ("id-id", "en-en")
 DEFAULT_EVAL_DIR = Path(".naskah-lint/eval")
 CLAIM_LANG_MIN_WORDS = 4
-DOC_LANG_MIN_WORDS = 20
-DOC_LANG_MAX_PAGE = 3
-DOC_LANG_SAMPLE_CHARS = 6000
 ANCHOR_SNIPPET_MAX_CHARS = 120
 _FLAG_CODES: dict[str, str] = {"back_matter": "BM", "reference_like": "RL"}
 _SAFE_YAML_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]*$")
@@ -489,17 +487,11 @@ def _overlaps(evidence: Evidence, pages: set[int]) -> bool:
 
 
 def detect_doc_languages(index: RefsIndex, doc_ids: Sequence[int]) -> dict[int, str]:
-    """Deteksi bahasa dokumen mengikuti prosedur ``LexicalRetriever._doc_language``."""
-    unique_ids = sorted(set(doc_ids))
-    if not unique_ids:
-        return {}
-    front = index.front_matter(max_page=DOC_LANG_MAX_PAGE)
-    result: dict[int, str] = {}
-    for doc_id in unique_ids:
-        joined = " ".join(text for text, _ in front.get(doc_id, []))
-        sample = joined[:DOC_LANG_SAMPLE_CHARS]
-        result[doc_id] = detect_language(sample, min_words=DOC_LANG_MIN_WORDS)
-    return result
+    """Deteksi bahasa dokumen lewat ``detect_document_language`` (sama dengan retriever)."""
+    return {
+        doc_id: detect_document_language(index.chunks_for_doc(doc_id))
+        for doc_id in sorted(set(doc_ids))
+    }
 
 
 def evaluate_item(
@@ -726,6 +718,7 @@ def build_anchor_report(
             "anchor_heading": None,
             "flagged_chunks": len(dense),
             "reference_like_chunks": len(dense),
+            "doc_lang": detect_document_language(chunks),
         }
         if found is not None:
             anchor_ord, heading = found

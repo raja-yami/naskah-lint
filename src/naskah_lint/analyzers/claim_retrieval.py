@@ -190,6 +190,53 @@ def find_back_matter_anchor(chunks: Sequence[StoredChunk], *, min_fraction: floa
     return None if found is None else found[0]
 
 
+def _sample_chunks(chunks: Sequence[StoredChunk], sample_chars: int) -> str:
+    """Gabungkan teks potongan (dipisah spasi) berurutan sampai ``sample_chars``, lalu potong."""
+    if sample_chars <= 0:
+        return ""
+    parts: list[str] = []
+    length = 0
+    for chunk in chunks:
+        if parts:
+            length += 1
+        parts.append(chunk.text)
+        length += len(chunk.text)
+        if length >= sample_chars:
+            break
+    return " ".join(parts)[:sample_chars]
+
+
+def detect_document_language(
+    chunks: Sequence[StoredChunk],
+    *,
+    sample_chars: int = 6000,
+    min_words: int = 20,
+    anchor_min_fraction: float = 0.4,
+) -> str:
+    """Deteksi bahasa dokumen dari isi tubuh, bukan halaman awal atau daftar pustaka.
+
+    Halaman awal jurnal Indonesia sering memuat abstrak dwibahasa (EN+ID) yang membuat detektor
+    berbasis halaman awal menghasilkan ``"auto"``, sedangkan bagian akhir (daftar pustaka/back
+    matter) kerap didominasi judul rujukan berbahasa Inggris. Fungsi ini mengurutkan potongan
+    menurut ``ord``, membuang potongan di/setelah anchor back matter, menyampel pita tengah
+    tubuh terlebih dahulu, lalu jatuh ke seluruh tubuh dari awal bila pita tengah ``"auto"``.
+    """
+    ordered = sorted(chunks, key=lambda chunk: chunk.ord)
+    if not ordered:
+        return AUTO
+    anchor = find_back_matter_heading(ordered, min_fraction=anchor_min_fraction)
+    body = [chunk for chunk in ordered if chunk.ord < anchor[0]] if anchor is not None else ordered
+    if not body:
+        return AUTO
+    total = len(body)
+    start = total // 4
+    end = max(start + 1, (3 * total + 3) // 4)
+    middle = detect_language(_sample_chunks(body[start:end], sample_chars), min_words=min_words)
+    if middle != AUTO:
+        return middle
+    return detect_language(_sample_chunks(body, sample_chars), min_words=min_words)
+
+
 def _is_heading_line(line: str, match: re.Match[str]) -> bool:
     """Apakah baris dengan judul back matter ``match`` berdiri sebagai judul (bukan kalimat)."""
     rest = match.group("rest")
@@ -287,18 +334,17 @@ class LexicalRetriever:
         self.max_content_terms = max_content_terms
         self.doc_lang_sample_chars = doc_lang_sample_chars
         self.use_anchor = use_anchor
-        self._front: dict[int, list[tuple[str, str]]] | None = None
         self._doc_lang: dict[int, str] = {}
         self._chunk_cache: dict[int, list[StoredChunk]] = {}
 
     # ---- bantuan internal ------------------------------------------------------------------
     def _doc_language(self, doc_id: int) -> str:
         if doc_id not in self._doc_lang:
-            if self._front is None:
-                self._front = self.index.front_matter(max_page=3)
-            joined = " ".join(text for text, _ in self._front.get(doc_id, []))
-            sample = joined[: self.doc_lang_sample_chars]
-            self._doc_lang[doc_id] = detect_language(sample, min_words=20)
+            self._doc_lang[doc_id] = detect_document_language(
+                self._chunks(doc_id),
+                sample_chars=self.doc_lang_sample_chars,
+                anchor_min_fraction=self.anchor_min_fraction,
+            )
         return self._doc_lang[doc_id]
 
     def _chunks(self, doc_id: int) -> list[StoredChunk]:
