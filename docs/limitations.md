@@ -129,6 +129,13 @@ Kedua pemeriksaan bersifat heuristik. Temuannya adalah petunjuk untuk ditinjau, 
 - **Angka `recorded` dari 13 terjemahan pada gold pengguna adalah batas atas (*upper bound*).** Terjemahan kueri pada berkas pengguna tersebut ditulis sambil melihat gold; jangan dipakai sebagai bukti tunggal untuk memutuskan perlunya penerjemah kueri berbasis LLM.
 - **Saran anchor di harness mencocokkan per potongan.** `anchor_nearest` menilai `fuzz.partial_ratio` pada setiap potongan tunggal, sehingga bisa melewatkan atau memberi skor lebih rendah bagi anchor yang melintasi batas dua potongan.
 
+## Keterbatasan Pengukuran Klaim Lintas Bahasa (`scripts/measure_claim_markers.py`)
+
+- **Bahasa entri daftar pustaka hanya perkiraan bahasa dokumen sumber.** Judul berbahasa Inggris pada jurnal Indonesia (atau sebaliknya) dapat membuat pasangan terklasifikasi keliru; validasi PDF opsional hanya mencakup entri yang berhasil terpetakan.
+- **Detektor kata fungsi lemah untuk judul pendek sehingga banyak entri bernilai `"auto"`.** Entri tanpa judul atau berjudul pendek sering tidak mencapai ambang `min_words`, dan karena itu skrip melaporkan rentang batas bawah (`lower`) dan batas atas (`upper`) beserta ringkasan sensitivitas `min_words`.
+- **Pengukuran tidak ditimbang menurut pentingnya klaim.** Setiap klaim pada kelompok yang diukur berbobot sama, dan kelompok `selected` juga terpengaruh pemotongan kuota `--max-claims`.
+- **Hanya mengukur potensi kebutuhan penerjemah, bukan kualitas retrieval.** Angka `lower`/`upper` tidak menunjukkan seberapa baik bukti ditemukan maupun kebenaran klaim.
+
 ## Keterbatasan Penerjemah Kueri LLM (`claim_translate`, v0.4 Fase 2c)
 
 - **Kualitas terjemahan model lokal kecil belum terukur.** Terjemahan kueri buatan manusia pada gold adalah target, bukan jaminan kinerja model lokal berukuran kecil.

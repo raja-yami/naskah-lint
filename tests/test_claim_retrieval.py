@@ -16,9 +16,11 @@ from naskah_lint.analyzers.claim_retrieval import (
     _content_terms,
     _key_names,
     _narrative_names,
+    claim_language,
     detect_document_language,
     find_back_matter_anchor,
     find_back_matter_heading,
+    neutral_query_tokens,
     query_number_variants,
     reference_density,
     rrf_fuse,
@@ -864,3 +866,77 @@ def test_matching_hint_does_not_change_decisive_result(tmp_path: Path) -> None:
     )
     assert res_auto == res_hint
     assert tr_auto.calls == tr_hint.calls
+
+
+# ---- 24. fungsi publik claim_language & neutral_query_tokens (paket 9) ------------------------
+def test_claim_language_public() -> None:
+    assert claim_language(make_claim(_EN_CLAIM_PLAIN, lang="id")) == "en"
+    assert claim_language(make_claim(ID_CLAIM, lang="en")) == "id"
+    assert claim_language(make_claim(_SHORT_ID_CLAIM, lang="id")) == "id"
+    assert claim_language(make_claim(_SHORT_ID_CLAIM, lang="en")) == "en"
+    assert claim_language(make_claim(_SHORT_ID_CLAIM, lang="auto")) == "auto"
+
+
+def test_neutral_query_tokens_public() -> None:
+    claim = ClaimCandidate(
+        paragraph_index=0,
+        char_start=0,
+        text=(
+            "Menurut Sari (2020), konversi biomassa di Bandung mencapai 12,5% dengan gas CO2 "
+            "pada uji CO2 berulang (Putra, 2020)."
+        ),
+        keys=("sari2020", "putra2020"),
+        doc_ids=(1,),
+        section="Hasil",
+        score=3,
+        signals=("number",),
+        lang="id",
+    )
+    tokens = neutral_query_tokens(claim)
+    assert tokens == neutral_query_tokens(claim)
+    assert len(tokens) == len(set(tokens))
+    assert "12,5" in tokens and "12.5" in tokens
+    assert "co2" in tokens
+    assert "bandung" in tokens
+    lowered = {t.lower() for t in tokens}
+    assert "sari" not in lowered
+    assert "putra" not in lowered
+    assert "sari2020" not in lowered
+    assert neutral_query_tokens(make_claim(ID_CLAIM)) == []
+
+
+def test_neutral_query_tokens_matches_retriever_cross_lingual(tmp_path: Path) -> None:
+    class _QuerySpyIndex(SpyIndex):
+        def __init__(self, path: Path) -> None:
+            super().__init__(path)
+            self.queries: list[str] = []
+
+        def search(
+            self, query: str, *, limit: int = 10, doc_ids: Sequence[int] | None = None
+        ) -> list[ChunkHit]:
+            self.queries.append(query)
+            return super().search(query, limit=limit, doc_ids=doc_ids)
+
+    refs = tmp_path / "refs"
+    refs.mkdir()
+    page = "The conversion of biomass to bioethanol reached 12.5% in the CO2 fermentation."
+    write_text_pdf(refs / "en.pdf", [[EN_FRONT, page, FILLER]])
+    spy = _QuerySpyIndex(tmp_path / "refs.sqlite")
+    RefsIndexer(spy).sync(refs)
+    did = doc_id_of(spy, "en.pdf")
+
+    with_neutral = make_claim(
+        "Konversi biomassa menjadi bioetanol mencapai 12,5% pada fermentasi yang dilakukan "
+        "dengan ragi dan gas CO2 (Sari, 2020)."
+    )
+    res = LexicalRetriever(spy).retrieve(with_neutral, [did], top_k=2)
+    assert res.status == "ok"
+    assert spy.queries == [" ".join(neutral_query_tokens(with_neutral))]
+
+    spy.queries.clear()
+    spy.search_calls = 0
+    no_neutral = make_claim(ID_CLAIM)
+    assert neutral_query_tokens(no_neutral) == []
+    res_empty = LexicalRetriever(spy).retrieve(no_neutral, [did], top_k=2)
+    assert (res_empty.status, res_empty.reason) == ("empty", "cross_lingual_no_query")
+    assert spy.search_calls == 0

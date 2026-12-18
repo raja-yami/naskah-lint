@@ -291,6 +291,41 @@ def _content_terms(text: str, limit: int, exclude: frozenset[str] = frozenset())
     return list(seen)
 
 
+def claim_language(claim: ClaimCandidate) -> str:
+    """Bahasa efektif klaim untuk ``LexicalRetriever`` dan alat ukur.
+
+    Mendeteksi bahasa dari teks klaim tanpa sitasi (``min_words=4``); bila hasilnya
+    ``"auto"`` dan ``claim.lang`` adalah ``"id"``/``"en"``, memakai ``claim.lang`` sebagai
+    hint tanpa menimpa deteksi tegas.
+    """
+    stripped, _ = _strip_citations(claim.text)
+    detected = detect_language(stripped, min_words=4)
+    if detected == AUTO and claim.lang in {"id", "en"}:
+        return claim.lang
+    return detected
+
+
+def neutral_query_tokens(claim: ClaimCandidate) -> list[str]:
+    """Token kueri netral bahasa untuk ``LexicalRetriever`` dan alat ukur.
+
+    Mengecualikan nama penulis dari sitasi kurung, kunci sitasi, dan sitasi naratif; angka
+    diperluas ke varian pemisah desimal/ribuan, akronim dipertahankan, nama diri ditokenisasi,
+    lalu dideduplikasi berurutan secara deterministik.
+    """
+    stripped, cite_names = _strip_citations(claim.text)
+    cite_names = cite_names | _key_names(claim.keys) | _narrative_names(claim.text)
+    neutral: list[str] = []
+    for marker in sorted(neutral_markers(stripped, cite_names)):
+        kind, _, value = marker.partition(":")
+        if kind == "num":
+            neutral.extend(query_number_variants(value))
+        elif kind == "acr":
+            neutral.append(value)
+        elif kind == "name":
+            neutral.extend(search_tokens(value))
+    return list(dict.fromkeys(neutral))
+
+
 class LexicalRetriever:
     """Retriever leksikal 100% lokal di atas ``RefsIndex`` (tanpa LLM, tanpa vonis).
 
@@ -410,20 +445,8 @@ class LexicalRetriever:
     ) -> RetrievalResult:
         stripped, cite_names = _strip_citations(claim.text)
         cite_names = cite_names | _key_names(claim.keys) | _narrative_names(claim.text)
-        claim_lang = detect_language(stripped, min_words=4)
-        if claim_lang == AUTO and claim.lang in {"id", "en"}:
-            claim_lang = claim.lang
-
-        neutral: list[str] = []
-        for marker in sorted(neutral_markers(stripped, cite_names)):
-            kind, _, value = marker.partition(":")
-            if kind == "num":
-                neutral.extend(query_number_variants(value))
-            elif kind == "acr":
-                neutral.append(value)
-            elif kind == "name":
-                neutral.extend(search_tokens(value))
-        neutral = list(dict.fromkeys(neutral))
+        claim_lang = claim_language(claim)
+        neutral = neutral_query_tokens(claim)
         content = _content_terms(stripped, self.max_content_terms, frozenset(cite_names))
 
         translations: dict[str, list[str]] = {}
