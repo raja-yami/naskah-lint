@@ -173,6 +173,7 @@ class ClaimCandidate:
     section: str
     score: int
     signals: tuple[str, ...]
+    lang: str = "auto"
 
 
 @dataclass
@@ -302,6 +303,7 @@ def _extract(
         thresholds, "source_grounding_min_quote_words", DEFAULT_MIN_QUOTE_WORDS
     )
     paths = section_paths(document)
+    doc_lang = document.language if document.language in {"id", "en"} else "auto"
     out = _Extraction()
     for name in COUNTER_KEYS:
         out.counters[name] += 0
@@ -339,6 +341,7 @@ def _extract(
             section=chain[0] if chain else "",
             score=score,
             signals=signals,
+            lang=doc_lang,
         )
         if any(r.category == "ok" for r in refs):
             out.candidates.append(candidate)

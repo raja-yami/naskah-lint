@@ -44,7 +44,7 @@ ID_CLAIM = (
 )
 
 
-def make_claim(text: str) -> ClaimCandidate:
+def make_claim(text: str, *, lang: str = "auto") -> ClaimCandidate:
     return ClaimCandidate(
         paragraph_index=0,
         char_start=0,
@@ -54,6 +54,7 @@ def make_claim(text: str) -> ClaimCandidate:
         section="Pendahuluan",
         score=1,
         signals=(),
+        lang=lang,
     )
 
 
@@ -805,3 +806,61 @@ def test_retriever_never_calls_front_matter(tmp_path: Path) -> None:
     retriever.retrieve(make_claim(_EN_CLAIM_PLAIN), [bi_doc], top_k=2)
     retriever.retrieve(make_claim("Yang dan untuk dengan."), [id_doc], top_k=2)
     assert spy.front_matter_calls == 0
+
+
+# ---- 23. hint bahasa klaim (paket 6) ----------------------------------------------------------
+_SHORT_ID_CLAIM = "Konversi biomassa menjadi bioetanol meningkat signifikan (Sari, 2020)."
+
+
+def test_short_claim_uses_lang_hint_for_cross_lingual_translation(tmp_path: Path) -> None:
+    from naskah_lint.langdetect import detect_language
+
+    assert (
+        detect_language("Konversi biomassa menjadi bioetanol meningkat signifikan.", min_words=4)
+        == "auto"
+    )
+    index, did = _en_index(tmp_path)
+    translator = FakeTranslator("conversion biomass bioethanol fermentation")
+    res = LexicalRetriever(index, translator=translator).retrieve(
+        make_claim(_SHORT_ID_CLAIM, lang="id"), [did], top_k=2
+    )
+    assert len(translator.calls) == 1
+    assert translator.calls[0][1] == "en"
+    assert res.status == "ok"
+    assert "conversion biomass bioethanol fermentation" in res.queries
+
+
+def test_short_claim_with_auto_hint_keeps_legacy_behavior(tmp_path: Path) -> None:
+    index, did = _en_index(tmp_path)
+    translator = FakeTranslator("conversion biomass bioethanol fermentation")
+    res = LexicalRetriever(index, translator=translator).retrieve(
+        make_claim(_SHORT_ID_CLAIM, lang="auto"), [did], top_k=2
+    )
+    assert translator.calls == []
+    assert (res.status, res.reason) == ("empty", "no_hits")
+
+
+def test_decisive_detection_beats_mismatched_hint(tmp_path: Path) -> None:
+    pages = [[EN_FRONT, _EN_BIO, big_filler(30)]]
+    index = build_index(tmp_path, {"en.pdf": pages})
+    did = doc_id_of(index, "en.pdf")
+    translator = FakeTranslator("terjemahan tidak boleh dipakai")
+    res = LexicalRetriever(index, translator=translator).retrieve(
+        make_claim(_EN_CLAIM_PLAIN, lang="id"), [did], top_k=2
+    )
+    assert translator.calls == []
+    assert res.status == "ok"
+
+
+def test_matching_hint_does_not_change_decisive_result(tmp_path: Path) -> None:
+    index, did = _en_index(tmp_path)
+    tr_auto = FakeTranslator("conversion biomass bioethanol fermentation")
+    tr_hint = FakeTranslator("conversion biomass bioethanol fermentation")
+    res_auto = LexicalRetriever(index, translator=tr_auto).retrieve(
+        make_claim(ID_CLAIM, lang="auto"), [did], top_k=2
+    )
+    res_hint = LexicalRetriever(index, translator=tr_hint).retrieve(
+        make_claim(ID_CLAIM, lang="id"), [did], top_k=2
+    )
+    assert res_auto == res_hint
+    assert tr_auto.calls == tr_hint.calls

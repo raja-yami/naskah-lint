@@ -297,7 +297,9 @@ class LexicalRetriever:
     Default parameter adalah nilai awal yang akan dikalibrasi: ``back_matter_penalty=0.3``,
     ``anchor_min_fraction=0.4``, ``rrf_k=60``, ``candidate_multiplier=3``, ``window_radius=1``,
     ``max_window_chars=4000``, ``min_content_overlap=2``, ``ref_density_threshold=6.0`` (pola
-    per 1000 karakter), ``max_content_terms=24``, ``doc_lang_sample_chars=6000``.
+    per 1000 karakter), ``max_content_terms=24``, ``doc_lang_sample_chars=6000``. Bahasa klaim
+    dideteksi per klaim terlebih dahulu; bila hasilnya ``"auto"``, ``claim.lang``
+    (``"id"``/``"en"``) dipakai sebagai hint tanpa pernah menimpa deteksi tegas.
     """
 
     name = "lexical"
@@ -409,6 +411,8 @@ class LexicalRetriever:
         stripped, cite_names = _strip_citations(claim.text)
         cite_names = cite_names | _key_names(claim.keys) | _narrative_names(claim.text)
         claim_lang = detect_language(stripped, min_words=4)
+        if claim_lang == AUTO and claim.lang in {"id", "en"}:
+            claim_lang = claim.lang
 
         neutral: list[str] = []
         for marker in sorted(neutral_markers(stripped, cite_names)):

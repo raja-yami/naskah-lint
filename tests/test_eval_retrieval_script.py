@@ -518,7 +518,76 @@ def test_claim_and_doc_lang_detection(tmp_path: Path, env: Path) -> None:
     assert (by_id(data, "ee")["claim_lang"], by_id(data, "ee")["doc_lang"]) == ("en", "en")
     assert (by_id(data, "ie")["claim_lang"], by_id(data, "ie")["doc_lang"]) == ("id", "en")
     assert (by_id(data, "ei")["claim_lang"], by_id(data, "ei")["doc_lang"]) == ("en", "id")
-    assert by_id(data, "short")["claim_lang"] == "auto"
+    short_row = by_id(data, "short")
+    assert short_row["claim_lang_detected"] == "auto"
+    assert short_row["claim_lang_hint"] == "id"
+    assert short_row["claim_lang"] == "id"
+
+
+def test_short_cross_lingual_claim_uses_pair_hint_and_recorded_translation(
+    tmp_path: Path, env: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gold = write_gold(
+        tmp_path / "g.yaml",
+        [
+            item(
+                id="short_ie",
+                pair="id-en",
+                claim="Konversi biomassa menjadi bioetanol meningkat signifikan.",
+                pdf="en/b.pdf",
+                gold_anchor=ANCHOR_EN,
+            )
+        ],
+    )
+    code_none, data_none = run(tmp_path, gold, env, "--diagnose", tag="ev_none")
+    assert code_none == 0 and data_none is not None
+    none_row = by_id(data_none, "short_ie")
+    expected_keys = {
+        "id",
+        "pair",
+        "n_neutral",
+        "claim_lang",
+        "claim_lang_detected",
+        "claim_lang_hint",
+        "doc_lang",
+        "n_queries",
+        "n_warnings",
+        "rank_strict",
+        "rank_page",
+        "status",
+        "reason",
+        "page_start",
+        "page_end",
+        "flags",
+        "top5_n",
+        "top5_flagged",
+        "top",
+        "gold_checks",
+    }
+    assert expected_keys <= set(none_row)
+    assert none_row["claim_lang_detected"] == "auto"
+    assert none_row["claim_lang_hint"] == "id"
+    assert none_row["claim_lang"] == "id"
+    assert none_row["doc_lang"] == "en"
+    assert (none_row["status"], none_row["reason"]) == ("empty", "cross_lingual_no_query")
+    assert none_row["n_queries"] == 0
+    diag_out = capsys.readouterr().out
+    assert "short_ie [id-en] id/en" in diag_out
+
+    trans = tmp_path / "t.yaml"
+    trans.write_text(
+        yaml.safe_dump({"short_ie": "conversion biomass bioethanol fermentation anaerobic yeast"}),
+        encoding="utf-8",
+    )
+    code_rec, data_rec = run(tmp_path, gold, env, "--translations", str(trans), tag="ev_rec")
+    assert code_rec == 0 and data_rec is not None
+    recorded = next(c for c in data_rec["configs"] if c["translation"] == "recorded")
+    rec_row = next(r for r in recorded["items"] if r["id"] == "short_ie")
+    assert rec_row["claim_lang_detected"] == "auto"
+    assert rec_row["claim_lang_hint"] == "id"
+    assert rec_row["claim_lang"] == "id"
+    assert rec_row["n_queries"] > none_row["n_queries"]
+    assert rec_row["rank_strict"] == 1
 
 
 # ---- 14. saran anchor terdekat & privasi --------------------------------------------------------

@@ -42,9 +42,13 @@ Kunci JSON keluaran:
   ``small_n``, ``recall@{1,3,5,8}`` (+ ``_count`` "k/n"), ``mrr``, ``recall@5_page`` (+ ``_count``),
   ``backmatter_share@5``, ``empty``, ``empty_reasons``.
 * ``pairs`` dan ``items``: metrik dan hasil per item konfigurasi bawaan (penalti 0.3, anchor
-  aktif, tanpa terjemahan). Item: ``id, pair, n_neutral, claim_lang, doc_lang, n_queries,
-  n_warnings, rank_strict, rank_page, status, reason, page_start, page_end, flags, top5_n,
-  top5_flagged, top, gold_checks`` (+ penanda penyebut internal). ``top`` berisi maks 5 entri
+  aktif, tanpa terjemahan). Item: ``id, pair, n_neutral, claim_lang, claim_lang_detected,
+  claim_lang_hint, doc_lang, n_queries, n_warnings, rank_strict, rank_page, status, reason,
+  page_start, page_end, flags, top5_n, top5_flagged, top, gold_checks`` (+ penanda penyebut
+  internal). ``claim_lang`` adalah bahasa efektif (hasil deteksi, atau ``claim_lang_hint`` dari
+  ``item.pair`` bila deteksi ``"auto"``), ``claim_lang_detected`` adalah hasil deteksi mentah, dan
+  ``claim_lang_hint`` adalah hint dari ``item.pair``; ``--diagnose`` menampilkan bahasa efektif
+  ``claim_lang/doc_lang``. ``top`` berisi maks 5 entri
   ``{rank, page_start, page_end, flags, hit_strict, hit_page}`` tanpa teks. Bila
   ``gold_checks.anchor_found`` bernilai ``False``, ``gold_checks.anchor_nearest`` memuat
   ``{score, page_start, page_end}`` potongan terdekat (atau ``null`` bila tanpa potongan);
@@ -93,7 +97,7 @@ from naskah_lint.analyzers.claim_retrieval import (
 )
 from naskah_lint.analyzers.claim_triage import ClaimCandidate
 from naskah_lint.analyzers.similarity import merge_chunk_texts
-from naskah_lint.langdetect import detect_language
+from naskah_lint.langdetect import AUTO, detect_language
 from naskah_lint.storage.refs_index import RefsIndex, StoredChunk
 from naskah_lint.storage.refs_indexer import RefsIndexer
 from naskah_lint.textutils import normalize_search_text
@@ -506,7 +510,13 @@ def evaluate_item(
     """Jalankan retrieval untuk satu butir dan hitung rank strict/page serta diagnostik."""
     indexed = bool(check["doc_indexed"]) and doc_id is not None
     anchor_ok = item.gold_anchor is None or check["anchor_found"] is True
-    claim_lang = detect_language(item.claim, min_words=CLAIM_LANG_MIN_WORDS)
+    claim_lang_hint = item.pair.split("-")[0]
+    claim_lang_detected = detect_language(item.claim, min_words=CLAIM_LANG_MIN_WORDS)
+    claim_lang = (
+        claim_lang_hint
+        if claim_lang_detected == AUTO and claim_lang_hint in {"id", "en"}
+        else claim_lang_detected
+    )
     if doc_lang is None:
         resolved_doc_lang = (
             detect_doc_languages(retriever.index, [doc_id]).get(doc_id, "auto")
@@ -520,6 +530,8 @@ def evaluate_item(
         "pair": item.pair,
         "n_neutral": len(neutral_markers(item.claim)),
         "claim_lang": claim_lang,
+        "claim_lang_detected": claim_lang_detected,
+        "claim_lang_hint": claim_lang_hint,
         "doc_lang": resolved_doc_lang,
         "n_queries": 0,
         "n_warnings": 0,
@@ -549,6 +561,7 @@ def evaluate_item(
         section="",
         score=0,
         signals=(),
+        lang=claim_lang_hint,
     )
     if translator is not None:
         translator.active = item.id
@@ -868,7 +881,7 @@ def _format_top5(top: Sequence[dict[str, Any]]) -> str:
 
 
 def format_diagnose(config: dict[str, Any]) -> list[str]:
-    """Baris diagnostik (tanpa klaim) untuk item miss atau berstatus empty/error."""
+    """Baris diagnostik (tanpa klaim) untuk item miss/empty/error (claim_lang/doc_lang efektif)."""
     lines = [f"== Diagnostik ({_config_label(config)}) =="]
     rows = [
         r for r in config["items"] if r["rank_strict"] is None or r["status"] in ("empty", "error")

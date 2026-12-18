@@ -290,3 +290,36 @@ def test_import_does_not_load_llm_or_semantic_cache() -> None:
     )
     result = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+# ---- hint bahasa klaim (paket 6) --------------------------------------------------------------
+
+
+def test_claim_candidate_lang_from_document_and_defaults() -> None:
+    sentence_ok = f"Kalimat {LONG} mencapai 45,5% pada sampel (Sari, 2020)."
+    sentence_unavail = f"Kalimat {LONG} mencapai 12,5% pada sampel (Tanpa, 2020)."
+    source_map = {**OK, "tanpa2020": SourceRef(None, "unmatched")}
+
+    for doc_lang, expected in [("en", "en"), ("id", "id"), ("auto", "auto"), ("fr", "auto")]:
+        doc = make_doc([(sentence_ok, "sari2020"), (sentence_unavail, "tanpa2020")]).model_copy(
+            update={"language": doc_lang}
+        )
+        extracted = extract_claims(doc, source_map, thresholds={})
+        assert [c.lang for c in extracted] == [expected]
+        triaged = analyze_claims(doc, source_map)
+        assert [c.lang for c in triaged.selected] == [expected]
+        assert [c.lang for c in triaged.source_unavailable] == [expected]
+
+    positional = _cand(0, "Pendahuluan", 1)
+    assert positional.lang == "auto"
+    keyword = ClaimCandidate(
+        paragraph_index=0,
+        char_start=0,
+        text="x",
+        keys=("k",),
+        doc_ids=(1,),
+        section="A",
+        score=0,
+        signals=(),
+    )
+    assert keyword.lang == "auto"
