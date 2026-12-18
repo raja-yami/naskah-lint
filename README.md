@@ -380,6 +380,7 @@ naskah-lint check bab1_3_skripsi.docx --profile skripsi --html audit_skripsi.htm
   - Rencana: LLM lokal (Ollama `/api/chat`, adapter OpenAI-compatible; hanya `localhost` kecuali `--semantic-allow-remote`), retrieval lintas bahasa ID↔EN tanpa PyTorch, keluaran JSON ketat dengan verifikasi kutipan, konfirmasi dua suara untuk vonis non-`supported`, cache `.naskah-lint/semantic.sqlite`, kode `CLAIM-001` (`contradicted`, `WARNING`), `CLAIM-002` (`unsupported`, `INFO`), `CLAIM-003` (`partially_supported`, `INFO`). Fase: 1 klien LLM & cache, 2 ekstraksi klaim & retriever, 3 evaluator + CLI + laporan, 4 pengujian & kalibrasi. Flag `--semantic` tetap berstatus belum aktif sampai Fase 3 selesai. Rincian di [docs/architecture.md](docs/architecture.md).
   - **Status Fase 2a:** ekstraksi & triase klaim ada sebagai blok bangun internal (nalyzers/claim_triage.py dan cited_sentences di nalyzers/_common.py), belum terhubung ke CLI/pipeline; tidak ada retrieval, LLM, maupun vonis. --semantic tetap belum diimplementasikan.
   - **Fase 2b:** retriever leksikal (blok bangun internal, belum terhubung; tanpa LLM; terjemahan kueri LLM belum ada).
+  - **Alat pengembang:** `scripts/eval_retrieval.py` mengukur recall@k retriever pada gold buatan Anda (lihat `scripts/eval_retrieval.example.yaml`; tanpa LLM/jaringan; ambang `--check` masih sementara). Blok bangun v0.4 tetap belum terhubung ke CLI/pipeline dan `--semantic` tetap belum diimplementasikan.
   - Kalibrasi `GROUND-002` pada korpus lebih besar (termasuk jalur lintas bahasa yang belum teruji pada data nyata); kontradiksi angka baru dipertimbangkan naik ke `WARNING` setelah presisinya terbukti.
 
 ### Cara Berkontribusi (Termasuk Mahasiswa Non-Programmer)
@@ -415,7 +416,7 @@ naskah-lint/
 │   ├── llm/                  # Fondasi v0.4 (Fase 1, belum terhubung ke CLI): klien LLM Ollama/OpenAI-compatible, hanya localhost secara bawaan
 │   ├── storage/              # Layer 3: Cache SQLite lokal (LocalCache, schema_meta, TTL) + indeks korpus ./refs/ (refs_index, refs_indexer, refs_resolver)
 │   └── reporters/            # Layer 4: Output Terminal, HTML mandiri, dan JSON
-├── scripts/                  # Skrip bantu di luar paket (audit_dua_pass.py: gabungan hasil dua korpus)
+├── scripts/                  # Skrip bantu di luar paket (audit_dua_pass.py: gabungan hasil dua korpus; eval_retrieval.py: evaluasi retrieval pada gold)
 ├── tests/                    # Unit test & fixtures lokal (fixtures/corpus/: korpus mini berlabel untuk uji false positive)
 ├── AGENTS.md                 # Aturan permanen repository & standar pengembangan
 ├── CONTRIBUTING.md           # Panduan kontribusi komunitas

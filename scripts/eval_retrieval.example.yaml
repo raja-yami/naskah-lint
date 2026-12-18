@@ -1,0 +1,35 @@
+# CONTOH SINTETIS / TEMPAT-ISI untuk scripts/eval_retrieval.py.
+# Ini BUKAN gold nyata: klaim, nama PDF, halaman, dan anchor di bawah hanyalah pengisi.
+# Salin ke drafts/eval_gold.yaml (di-.gitignore), lalu isi dengan klaim dan PDF milik Anda
+# sendiri. Gold nyata dan PDF nyata bersifat privat dan jangan pernah di-commit.
+#
+# Jalankan: python scripts/eval_retrieval.py --gold drafts/eval_gold.yaml [--sweep] [--check]
+
+version: 1  # wajib, nilainya harus 1
+
+# Opsional (teks bebas). Diabaikan oleh logika evaluasi.
+notes: "contoh sintetis; ganti dengan catatan Anda sendiri"
+
+items:  # daftar tidak kosong
+  - id: "g001"                  # unik dan tidak kosong
+    pair: "id-id"               # bahasa klaim-sumber: id-id | en-en | id-en | en-id
+    claim: "Klaim contoh tentang pengaruh suhu terhadap laju reaksi katalis."  # tidak kosong
+    pdf: "drafts/contoh/sumber-a.pdf"  # relatif ke --base-dir (bawaan: direktori kerja) atau absolut
+    keys: ["penulisa2020"]      # opsional: kunci sitasi klaim (nama penulis dikecualikan dari kueri)
+    gold_pages: [3, 4]          # opsional: bilangan bulat >= 1, unik
+    gold_anchor: "potongan teks sumber yang memuat bukti"  # opsional
+
+  - id: "g002"
+    pair: "en-en"
+    claim: "Placeholder claim about the effect of temperature on the reaction rate."
+    pdf: "drafts/contoh/source-b.pdf"
+    # Minimal satu dari gold_pages / gold_anchor wajib ada. Di sini hanya anchor.
+    # Aturan anchor: setelah normalisasi (huruf kecil, tanda baca dibuang) harus memuat >= 3 token;
+    # anchor kosong, hanya spasi, atau terlalu pendek ditolak.
+    gold_anchor: "placeholder passage that supports the claim"
+
+  - id: "g003"
+    pair: "id-en"               # klaim berbahasa Indonesia, sumber berbahasa Inggris (lintas bahasa)
+    claim: "Klaim contoh lintas bahasa dengan angka 42 persen pada sampel uji."
+    pdf: "drafts/contoh/source-b.pdf"
+    gold_pages: [2]             # hanya halaman: hit dinilai dari irisan halaman evidence

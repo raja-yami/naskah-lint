@@ -119,3 +119,7 @@ Kedua pemeriksaan bersifat heuristik. Temuannya adalah petunjuk untuk ditinjau, 
 - **Bilangan kecil masih bisa meloloskan potongan yang tidak relevan lewat gerbang relevansi** (dampaknya belum diukur).
 - **BM25 memori menghitung skor seluruh korpus per panggilan** (jalur tanpa FTS5), sehingga lambat pada korpus besar.
 - **Parameter bawaan belum dikalibrasi pada gold nyata** (penalti, ambang kerapatan, gerbang relevansi). Modul ini blok bangun internal yang belum terhubung ke CLI/pipeline; `--semantic` belum diimplementasikan.
+- **Gold evaluasi harus ditulis manusia dan bersifat privat.** `scripts/eval_retrieval.py` membutuhkan gold (klaim, PDF, halaman/anchor benar) buatan Anda; gold dan PDF nyata jangan di-commit (`drafts/` dan `*.pdf` di-.gitignore). Berkas contoh hanya tempat-isi sintetis.
+- **Ambang `--check` bersifat sementara (provisional).** Nilai di `THRESHOLDS` belum dikalibrasi pada gold nyata dan bisa berubah.
+- **Metrik hanya mengukur retrieval, bukan kebenaran vonis.** Recall@k menilai apakah bukti yang benar masuk top-k, bukan apakah klaim didukung sumbernya. Butir ber-n kecil (< 8) tidak andal secara statistik.
+- **Recall lintas bahasa pada klaim bernomor tidak mewakili klaim tanpa penanda netral.** Tanpa terjemahan, klaim tanpa angka/akronim/nama diri menghasilkan `cross_lingual_no_query`; karena itu metrik lintas bahasa dipecah `neutral`/`no-neutral`. Pemisahan memakai `neutral_markers` pada teks klaim utuh, sehingga nama penulis di sitasi bisa ikut terhitung sebagai penanda netral di skrip, padahal retriever mengecualikannya.
