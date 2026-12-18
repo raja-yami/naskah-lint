@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "naskah-lint"
-version = "0.2.1"
+version = "0.3.0"
 description = "Local-first academic writing quality linter and reference verification tool for Indonesian and English manuscripts."
 readme = "README.md"
 requires-python = ">=3.11"

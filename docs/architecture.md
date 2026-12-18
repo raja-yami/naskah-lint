@@ -31,7 +31,7 @@ Naskah (.md / .docx / .pdf) + rules/*.yaml    (.tex dan ./refs/*.pdf: roadmap)
 
 `pipeline.py` menyambungkan layer 1, 2, dan 4: `run_check(path, profile, rules_dir, language, online=..., cache_db=..., abstract_grounding=...)` memilih parser dari ekstensi, menjalankan analyzer yang diaktifkan profil (`checks:`), lalu mengembalikan `(Document, AuditReport)`. `cli.py` hanya memvalidasi argumen, memanggil `run_check`, dan memanggil reporter. Jalur indeks (v0.3 langkah 5): `run_index_refs(refs_dir, index_db, force=...)` dan `run_refs_status(refs_dir, index_db, manuscript=...)` membangun/membaca indeks korpus `./refs/` lewat `storage/refs_*.py`. Sejak langkah 6, `run_check(..., refs_dir=..., refs_index_db=..., on_refs_progress=...)` memakai indeks yang sama **hanya bila `refs_dir` diberikan**: `RefsIndexer.sync` (inkremental; berkas yang `size`/`mtime_ns`/`extractor_version`-nya tidak berubah dilewati tanpa hash atau ekstraksi), lalu `RefsResolver` dan `SourceGroundingAnalyzer`. Tanpa `refs_dir` tidak ada berkas indeks yang dibuat atau dibaca. Kegagalan indeks (`sqlite3.Error`/`OSError`) menjadi catatan laporan dan `source_grounding` dilewati; analyzer lain tetap berjalan.
 
-## Status modul (v0.2b, paket 0.2.1)
+## Status modul (v0.3, paket 0.3.0)
 
 | Modul | Status | Catatan |
 | --- | --- | --- |
@@ -135,4 +135,32 @@ Dua analyzer ini hanya memerlukan satu file draf. Tidak ada akses `./refs/` dan 
 ## Rencana berikutnya
 
 - **v0.2b (selesai, paket 0.2.0):** abstrak/`topics` OpenAlex (fallback Crossref) untuk `GROUND-002` (opt-in `checks.abstract_grounding` atau flag CLI `--abstract-grounding` sejak 0.2.1; jaringan hanya dengan `--online`), `schema_meta` dan tabel `work_abstracts` di `cache.py`, *language guardrail*, semua temuan `INFO`.
-- **v0.3 (sedang berjalan):** indeks PDF `./refs/` dengan SQLite FTS5 (dan *fallback* BM25) beserta tabel `source_docs`/`source_chunks`, perintah `index-refs`/`refs-status`, dan pemetaan entri pustaka ke PDF **selesai (langkah 5)**. `source_grounding` untuk kutipan langsung dan angka dengan `check --refs-dir` **selesai (langkah 6)**. `similarity` lokal (`SIM-002`) terhadap indeks yang sama **selesai (langkah 7)**; keduanya memakai satu kali sinkronisasi indeks. Berikutnya: sesi kalibrasi (dogfooding) `GROUND-003`/`GROUND-004`/`SIM-002` pada korpus nyata, lalu v0.4 `claim_auditor`. Pemeriksaan rumus ditunda tanpa jadwal.
+- **v0.3 (selesai, paket 0.3.0; kalibrasi penutup 9 skenario pada 3 PDF nyata lulus, ambang tidak diubah):** indeks PDF `./refs/` dengan SQLite FTS5 (dan *fallback* BM25) beserta tabel `source_docs`/`source_chunks`, perintah `index-refs`/`refs-status`, dan pemetaan entri pustaka ke PDF **selesai (langkah 5)**. `source_grounding` untuk kutipan langsung dan angka dengan `check --refs-dir` **selesai (langkah 6)**. `similarity` lokal (`SIM-002`) terhadap indeks yang sama **selesai (langkah 7)**; keduanya memakai satu kali sinkronisasi indeks. Pemeriksaan rumus ditunda tanpa jadwal. Berikutnya: v0.4 `claim_auditor` (bagian di bawah).
+
+## Rancangan v0.4: `claim_auditor` / `--semantic` (tahap desain, belum diimplementasikan)
+Status: desain disetujui; Fase 1 belum dimulai saat bagian ini ditulis. Nama modul dan skema di bawah adalah rencana, bukan kode yang sudah ada.
+
+**Prinsip.** (1) Opt-in, bawaan mati; tanpa `--semantic` perilaku identik dengan v0.3 (nol panggilan LLM, tidak ada berkas `semantic.sqlite`, tidak ada impor LLM). (2) Tanpa bukti, tanpa vonis: klaim hanya dinilai bila sitasinya terpetakan ke PDF `ok` di `refs.sqlite` dan ada potongan bukti; selain itu `insufficient_evidence` atau dilewati. (3) Local-first: endpoint bawaan `localhost`; endpoint non-loopback butuh `--semantic-allow-remote` dan dicatat permanen di laporan, karena kalimat naskah dan potongan PDF ikut terkirim. (4) Gagal-aman: kegagalan LLM tidak pernah menggagalkan audit lain.
+
+**Komponen (rencana).**
+| Modul | Peran |
+| --- | --- |
+| `llm/` (`client.py`, `ollama.py`, `openai_compat.py`) | `LlmClient` (Protocol), `LlmError`, adapter Ollama native `/api/chat` (bawaan, `num_ctx` eksplisit; endpoint `/v1` Ollama tidak menerima `num_ctx` per permintaan) dan adapter OpenAI-compatible. Memakai `httpx` inti; tidak ada dependensi baru, extra `[semantic]` (`ollama`) dihapus. |
+| `LlmGateway` | `POST` dengan timeout panjang, cek kesehatan, breaker setelah 2 kegagalan koneksi berturut-turut. `net.HttpGateway.get_json` tidak diubah. |
+| `analyzers/claim_retrieval.py` | Query builder dan reranker lintas bahasa di balik `Retriever` Protocol (embedding multibahasa ditunda ke v0.4.x). |
+| `analyzers/claim_auditor.py` | Triage klaim, evaluasi, pasca-verifikasi, agregasi per sumber. |
+| `storage/semantic_cache.py` | `.naskah-lint/semantic.sqlite` terpisah dari `refs.sqlite` (dapat dibangun ulang) dan `cache.sqlite3`; `schema_meta` sendiri. |
+
+**Retrieval lintas bahasa.** Kueri = token asli + kata kunci Inggris hasil terjemahan LLM lokal (di-cache; dilewati bila bahasa klaim dan PDF sama) + penanda netral bahasa (angka, akronim, nama diri, satuan). Kandidat dari `RefsIndex.search(doc_ids=...)`, ditambah jangkar (abstrak/halaman awal dan Kesimpulan) dan penalti *back matter* (CRediT, acknowledgements, funding, data availability, references, potongan padat sitasi). Top-k = 4 potongan. Gerbang retrieval: tanpa irisan sama sekali, hasilnya `insufficient_evidence` tanpa memanggil LLM, karena kegagalan retrieval tidak boleh menjadi vonis `unsupported`. Harness `recall@k` (Fase 2) mengukur retrieval terpisah dari LLM.
+
+**Kontrak keluaran LLM** (Pydantic `extra="forbid"`, JSON schema lewat `format`): `verdict` (`supported`, `partially_supported`, `unsupported`, `contradicted`, `insufficient_evidence`), `evidence_id` (`C1`..`C4`), `evidence_quote`, `issue_type` (`overgeneralization`, `causal_vs_correlation`, `direction`, `scope_or_magnitude`, `off_topic`, `none`), `reason` (maks. 200 karakter). Temperature 0, seed tetap.
+
+**Pasca-verifikasi (semuanya turun ke `insufficient_evidence`).** JSON tidak valid (satu retry), `evidence_id` tak dikenal, atau `evidence_quote` bukan substring ternormalisasi dari potongan itu (>= 6 kata, bukan salinan klaim). Halaman dan kutipan yang ditampilkan berasal dari potongan, bukan dari model. Vonis non-`supported` butuh konfirmasi dua suara (urutan potongan berbeda). Kalimat multi-sitasi: nilai tiap pasangan klaim-sumber; `supported` bila salah satu mendukung; `unsupported` tidak dilaporkan bila ada sumber yang tidak terpetakan. Bila lebih dari 30% keluaran tidak valid, run dihentikan dengan catatan model terlalu kecil.
+
+**Aturan dan severity.** `CLAIM-001` `contradicted` (`WARNING`), `CLAIM-002` `unsupported` (`INFO`), `CLAIM-003` `partially_supported` (`INFO`). `supported` dan `insufficient_evidence` hanya masuk metrik cakupan (`semantic_claims_found/selected/judged/flagged/insufficient/no_source/invalid_output/cache_hits`, `model_id`). Tidak ada `ERROR` di v0.4.0.
+
+**Cache.** Kunci `(claim_hash, source_sha256, evidence_hash, model_id, prompt_version)`; yang disimpan adalah JSON mentah model agar validator dapat dijalankan ulang tanpa memanggil LLM; galat transport tidak di-cache. Terjemahan kueri di tabel terpisah.
+
+**Triage.** Hanya kalimat bersitasi terpetakan, panjang minimum, bukan kutipan langsung (sudah dicakup `GROUND-003`), bukan definisi trivial; kalimat bernada kausal/universal/angka diprioritaskan; urutan deterministik dan merata antar bagian; `max_claims` bawaan 15 sampai 20.
+
+**Fase.** 1 klien LLM dan cache; 2 ekstraksi klaim dan retriever (+ harness `recall@k`); 3 evaluator, flag CLI, dan laporan (flag `--semantic` tetap berstatus belum aktif sampai fase ini selesai); 4 pengujian dan kalibrasi (nol temuan pada parafrasa setia sebagai target utama).
