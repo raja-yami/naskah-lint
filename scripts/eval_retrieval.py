@@ -7,8 +7,10 @@ dan gold nyata jangan di-commit (``drafts/`` dan ``*.pdf`` sudah di-.gitignore).
 Contoh::
 
     python scripts/eval_retrieval.py --gold drafts/eval_gold.yaml
+    python scripts/eval_retrieval.py --gold drafts/eval_gold.yaml --diagnose
     python scripts/eval_retrieval.py --gold drafts/eval_gold.yaml --sweep --check
     python scripts/eval_retrieval.py --gold drafts/eval_gold.yaml --validate-only
+    python scripts/eval_retrieval.py --gold drafts/eval_gold.yaml --emit-translation-template t.yaml
 
 Skema gold (YAML, lihat ``scripts/eval_retrieval.example.yaml``): ``version: 1``; ``notes``
 opsional; ``items`` tidak kosong, tiap item berisi ``id`` (unik), ``pair`` (``id-id`` | ``en-en`` |
@@ -40,8 +42,14 @@ Kunci JSON keluaran:
   ``small_n``, ``recall@{1,3,5,8}`` (+ ``_count`` "k/n"), ``mrr``, ``recall@5_page`` (+ ``_count``),
   ``backmatter_share@5``, ``empty``, ``empty_reasons``.
 * ``pairs`` dan ``items``: metrik dan hasil per item konfigurasi bawaan (penalti 0.3, anchor
-  aktif, tanpa terjemahan). Item: ``id, pair, n_neutral, rank_strict, rank_page, status, reason,
-  page_start, page_end, flags, gold_checks`` (+ penanda penyebut internal).
+  aktif, tanpa terjemahan). Item: ``id, pair, n_neutral, claim_lang, doc_lang, n_queries,
+  n_warnings, rank_strict, rank_page, status, reason, page_start, page_end, flags, top5_n,
+  top5_flagged, top, gold_checks`` (+ penanda penyebut internal). ``top`` berisi maks 5 entri
+  ``{rank, page_start, page_end, flags, hit_strict, hit_page}`` tanpa teks. Bila
+  ``gold_checks.anchor_found`` bernilai ``False``, ``gold_checks.anchor_nearest`` memuat
+  ``{score, page_start, page_end}`` potongan terdekat (atau ``null`` bila tanpa potongan);
+  cuplikan teks hanya dicetak di terminal, tidak pernah masuk JSON. JSON tidak memuat teks
+  klaim, teks bukti, maupun cuplikan PDF.
 * ``anchor_report``: per PDF target ``{n_chunks, anchor_ord, anchor_fraction, anchor_heading,
   flagged_chunks, reference_like_chunks}``.
 * ``gold_warnings``: daftar peringatan ``"<id>: <jenis>"``.
@@ -73,6 +81,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from rapidfuzz import fuzz
 
 from naskah_lint.analyzers.abstract_grounding import neutral_markers
 from naskah_lint.analyzers.claim_retrieval import (
@@ -83,6 +92,7 @@ from naskah_lint.analyzers.claim_retrieval import (
 )
 from naskah_lint.analyzers.claim_triage import ClaimCandidate
 from naskah_lint.analyzers.similarity import merge_chunk_texts
+from naskah_lint.langdetect import detect_language
 from naskah_lint.storage.refs_index import RefsIndex, StoredChunk
 from naskah_lint.storage.refs_indexer import RefsIndexer
 from naskah_lint.textutils import normalize_search_text
@@ -99,6 +109,14 @@ PAIRS = ("id-id", "en-en", "id-en", "en-id")
 CROSS_PAIRS = ("id-en", "en-id")
 SAME_PAIRS = ("id-id", "en-en")
 DEFAULT_EVAL_DIR = Path(".naskah-lint/eval")
+CLAIM_LANG_MIN_WORDS = 4
+DOC_LANG_MIN_WORDS = 20
+DOC_LANG_MAX_PAGE = 3
+DOC_LANG_SAMPLE_CHARS = 6000
+ANCHOR_SNIPPET_MAX_CHARS = 120
+_FLAG_CODES: dict[str, str] = {"back_matter": "BM", "reference_like": "RL"}
+_SAFE_YAML_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]*$")
+_YAML_KEYWORDS = frozenset({"true", "false", "null", "yes", "no", "on", "off"})
 
 # SEMENTARA (provisional): ambang --check belum dikalibrasi pada gold nyata.
 THRESHOLDS: dict[str, float] = {
@@ -238,22 +256,77 @@ def load_gold(path: Path, base_dir: Path | None = None) -> GoldFile:
 
 
 def load_translations(path: Path, gold: GoldFile) -> dict[str, str]:
-    """Muat pemetaan id item -> teks kueri terjemahan; id tak dikenal = ``GoldError``."""
+    """Muat pemetaan id item -> teks kueri terjemahan (format datar atau templat)."""
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:
         raise GoldError(f"terjemahan tidak dapat dibaca: {path} ({exc})") from exc
-    if not isinstance(raw, dict) or not raw:
-        raise GoldError("terjemahan harus berupa pemetaan YAML id -> teks (tidak kosong)")
+    if not isinstance(raw, dict):
+        raise GoldError("terjemahan harus berupa pemetaan YAML id -> teks atau templat")
+
+    is_template = "translations" in raw and (
+        isinstance(raw["translations"], dict) or raw["translations"] is None
+    )
+    if is_template:
+        extra = set(raw) - {"version", "translations"}
+        if extra:
+            raise GoldError(f"terjemahan: bidang tidak dikenal: {', '.join(sorted(extra))}")
+        if "version" in raw and raw["version"] != 1:
+            raise GoldError("terjemahan: version harus 1")
+        mapping: dict[Any, Any] = raw["translations"] or {}
+    else:
+        if not raw:
+            raise GoldError("terjemahan harus berupa pemetaan YAML id -> teks (tidak kosong)")
+        mapping = raw
+
     known = {item.id for item in gold.items}
     result: dict[str, str] = {}
-    for key, value in raw.items():
-        if str(key) not in known:
+    skipped_empty = 0
+    for key, value in mapping.items():
+        key_str = str(key)
+        if key_str not in known:
             raise GoldError(f"terjemahan: id tidak dikenal '{key}'")
-        if not isinstance(value, str) or not value.strip():
-            raise GoldError(f"terjemahan '{key}': teks harus string tidak kosong")
-        result[str(key)] = value.strip()
+        if value is None or (isinstance(value, str) and not value.strip()):
+            skipped_empty += 1
+            continue
+        if not isinstance(value, str):
+            raise GoldError(f"terjemahan '{key}': teks harus string")
+        result[key_str] = value.strip()
+    if skipped_empty:
+        print(f"peringatan: {skipped_empty} terjemahan kosong dilewati")
     return result
+
+
+def _yaml_key(key: str) -> str:
+    if _SAFE_YAML_KEY.match(key) and key.lower() not in _YAML_KEYWORDS:
+        return key
+    return json.dumps(key, ensure_ascii=False)
+
+
+def emit_translation_template(gold: GoldFile, path: Path, *, force: bool = False) -> int:
+    """Tulis templat YAML terjemahan kueri untuk semua item lintas bahasa pada ``gold``."""
+    if path.exists() and not force:
+        raise GoldError(
+            f"berkas templat sudah ada: {path} (gunakan --force-template untuk menimpa)"
+        )
+    cross_items = [item for item in gold.items if item.pair in CROSS_PAIRS]
+    lines = [
+        "# Templat terjemahan kueri untuk scripts/eval_retrieval.py (berkas lokal/privat).",
+        "# Isi dengan terjemahan kueri (bahasa sumber PDF); nilai kosong = dilewati.",
+        "# Jangan commit berkas ini karena komentar di bawah memuat teks klaim Anda.",
+        "version: 1",
+    ]
+    if not cross_items:
+        lines.append("translations: {}")
+    else:
+        lines.append("translations:")
+        for item in cross_items:
+            claim_line = " ".join(item.claim.split())
+            lines.append(f"  # [{item.pair}] {claim_line}")
+            lines.append(f'  {_yaml_key(item.id)}: ""')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return len(cross_items)
 
 
 class RecordedTranslator:
@@ -314,6 +387,52 @@ def _chunk_pages(chunk: StoredChunk) -> set[int]:
     return set(range(chunk.page_start, end + 1))
 
 
+def _format_pages(page_start: int | None, page_end: int | None) -> str:
+    if page_start is None:
+        return "?"
+    if page_end is not None and page_end != page_start:
+        return f"{page_start}-{page_end}"
+    return str(page_start)
+
+
+def _find_anchor_nearest(anchor: str, data: _DocData) -> tuple[dict[str, Any] | None, str]:
+    """Potongan terbaik untuk anchor yang tidak ditemukan beserta cuplikan terminal."""
+    if not data.chunks:
+        return None, ""
+    best_chunk: StoredChunk | None = None
+    best_norm = ""
+    best_score = -1.0
+    for chunk, norm in zip(data.chunks, data.chunk_norm, strict=True):
+        score = float(fuzz.partial_ratio(anchor, norm))
+        if (
+            best_chunk is None
+            or score > best_score
+            or (score == best_score and chunk.ord < best_chunk.ord)
+        ):
+            best_score = score
+            best_chunk = chunk
+            best_norm = norm
+    assert best_chunk is not None
+    nearest: dict[str, Any] = {
+        "score": round(best_score, 2),
+        "page_start": best_chunk.page_start,
+        "page_end": best_chunk.page_end,
+    }
+    snippet = ""
+    if best_norm:
+        alignment = fuzz.partial_ratio_alignment(anchor, best_norm)
+        if alignment is not None:
+            snippet = best_norm[alignment.dest_start : alignment.dest_end].strip()
+            if len(snippet) > ANCHOR_SNIPPET_MAX_CHARS:
+                snippet = snippet[: ANCHOR_SNIPPET_MAX_CHARS - 3] + "..."
+    return nearest, snippet
+
+
+def _format_anchor_hint(nearest: dict[str, Any], snippet: str) -> str:
+    pages = _format_pages(nearest["page_start"], nearest["page_end"])
+    return f"terdekat skor {round(nearest['score'])} hlm {pages}: '{snippet}'"
+
+
 def check_gold_item(item: GoldItem, data: _DocData | None) -> dict[str, Any]:
     """Pemeriksaan gold satu butir (``doc_indexed``, halaman, anchor)."""
     checks: dict[str, Any] = {
@@ -336,6 +455,9 @@ def check_gold_item(item: GoldItem, data: _DocData | None) -> dict[str, Any]:
             if anchor in norm:
                 pages |= _chunk_pages(chunk)
         checks["anchor_pages"] = sorted(pages)
+        if checks["anchor_found"] is False:
+            nearest, _ = _find_anchor_nearest(anchor, data)
+            checks["anchor_nearest"] = nearest
         if item.gold_pages is not None and pages:
             checks["pages_consistent"] = bool(pages & set(item.gold_pages))
     return checks
@@ -366,6 +488,20 @@ def _overlaps(evidence: Evidence, pages: set[int]) -> bool:
     return any(page in pages for page in range(evidence.page_start, end + 1))
 
 
+def detect_doc_languages(index: RefsIndex, doc_ids: Sequence[int]) -> dict[int, str]:
+    """Deteksi bahasa dokumen mengikuti prosedur ``LexicalRetriever._doc_language``."""
+    unique_ids = sorted(set(doc_ids))
+    if not unique_ids:
+        return {}
+    front = index.front_matter(max_page=DOC_LANG_MAX_PAGE)
+    result: dict[int, str] = {}
+    for doc_id in unique_ids:
+        joined = " ".join(text for text, _ in front.get(doc_id, []))
+        sample = joined[:DOC_LANG_SAMPLE_CHARS]
+        result[doc_id] = detect_language(sample, min_words=DOC_LANG_MIN_WORDS)
+    return result
+
+
 def evaluate_item(
     retriever: LexicalRetriever,
     translator: RecordedTranslator | None,
@@ -373,14 +509,28 @@ def evaluate_item(
     doc_id: int | None,
     check: dict[str, Any],
     anchor_ord: int | None = None,
+    doc_lang: str | None = None,
 ) -> dict[str, Any]:
-    """Jalankan retrieval untuk satu butir dan hitung rank strict/page."""
+    """Jalankan retrieval untuk satu butir dan hitung rank strict/page serta diagnostik."""
     indexed = bool(check["doc_indexed"]) and doc_id is not None
     anchor_ok = item.gold_anchor is None or check["anchor_found"] is True
+    claim_lang = detect_language(item.claim, min_words=CLAIM_LANG_MIN_WORDS)
+    if doc_lang is None:
+        resolved_doc_lang = (
+            detect_doc_languages(retriever.index, [doc_id]).get(doc_id, "auto")
+            if indexed and doc_id is not None
+            else "auto"
+        )
+    else:
+        resolved_doc_lang = doc_lang
     result: dict[str, Any] = {
         "id": item.id,
         "pair": item.pair,
         "n_neutral": len(neutral_markers(item.claim)),
+        "claim_lang": claim_lang,
+        "doc_lang": resolved_doc_lang,
+        "n_queries": 0,
+        "n_warnings": 0,
         "indexed": indexed,
         "strict_eligible": indexed and anchor_ok,
         "page_eligible": indexed and item.gold_pages is not None,
@@ -393,6 +543,7 @@ def evaluate_item(
         "flags": [],
         "top5_n": 0,
         "top5_flagged": 0,
+        "top": [],
         "gold_checks": check,
     }
     if not indexed or doc_id is None:
@@ -417,6 +568,8 @@ def evaluate_item(
     evidence = [e for e in outcome.evidence if e.doc_id == doc_id]
     result["status"] = outcome.status
     result["reason"] = outcome.reason
+    result["n_queries"] = len(outcome.queries)
+    result["n_warnings"] = len(outcome.warnings)
     if evidence:
         result["page_start"] = evidence[0].page_start
         result["page_end"] = evidence[0].page_end
@@ -433,16 +586,31 @@ def evaluate_item(
         if item.gold_anchor is not None and check["anchor_found"] is True
         else None
     )
+    top: list[dict[str, Any]] = []
     for position, ev in enumerate(evidence, start=1):
-        if result["strict_eligible"] and result["rank_strict"] is None:
-            if anchor is not None:
-                hit = anchor in normalize_search_text(ev.text)
-            else:
-                hit = _overlaps(ev, pages)
-            if hit:
-                result["rank_strict"] = position
-        if result["page_eligible"] and result["rank_page"] is None and _overlaps(ev, pages):
+        if not result["strict_eligible"]:
+            hit_strict = False
+        elif anchor is not None:
+            hit_strict = anchor in normalize_search_text(ev.text)
+        else:
+            hit_strict = _overlaps(ev, pages)
+        hit_page = _overlaps(ev, pages) if item.gold_pages is not None else False
+        if result["strict_eligible"] and result["rank_strict"] is None and hit_strict:
+            result["rank_strict"] = position
+        if result["page_eligible"] and result["rank_page"] is None and hit_page:
             result["rank_page"] = position
+        if position <= 5:
+            top.append(
+                {
+                    "rank": position,
+                    "page_start": ev.page_start,
+                    "page_end": ev.page_end,
+                    "flags": list(ev.flags),
+                    "hit_strict": hit_strict,
+                    "hit_page": hit_page,
+                }
+            )
+    result["top"] = top
     return result
 
 
@@ -504,8 +672,13 @@ def run_config(
     penalty: float,
     use_anchor: bool,
     translations: dict[str, str] | None,
+    doc_langs: dict[int, str] | None = None,
 ) -> dict[str, Any]:
     """Jalankan satu konfigurasi retriever pada seluruh butir gold."""
+    if doc_langs is None:
+        doc_langs = detect_doc_languages(
+            index, [doc_id for doc_id in doc_ids.values() if doc_id is not None]
+        )
     translator = RecordedTranslator(translations) if translations is not None else None
     retriever = LexicalRetriever(
         index, translator=translator, back_matter_penalty=penalty, use_anchor=use_anchor
@@ -518,6 +691,9 @@ def run_config(
             doc_ids[item.id],
             checks[item.id],
             anchors.get(doc_ids[item.id] or -1),
+            doc_lang=(
+                doc_langs.get(doc_ids[item.id], "auto") if doc_ids[item.id] is not None else "auto"
+            ),
         )
         for item in gold.items
     ]
@@ -640,6 +816,7 @@ def print_report(
     out_path: Path,
     *,
     sweep: bool,
+    anchor_hints: dict[str, str] | None = None,
 ) -> None:
     """Cetak ringkasan ke stdout (tanpa klaim penuh)."""
     claims = {item.id: item.claim for item in gold.items}
@@ -667,6 +844,12 @@ def print_report(
     if warnings:
         print("== Peringatan gold_checks ==")
         for warning in warnings:
+            if anchor_hints and warning.endswith(": anchor_not_found"):
+                item_id = warning.removesuffix(": anchor_not_found")
+                hint = anchor_hints.get(item_id)
+                if hint:
+                    print(f"  {warning}; {hint}")
+                    continue
             print(f"  {warning}")
         print()
     print("== anchor_report ==")
@@ -677,6 +860,45 @@ def print_report(
             f"flagged={entry['flagged_chunks']} reference_like={entry['reference_like_chunks']}"
         )
     print(f"\nJSON: {out_path}")
+
+
+def _format_top5(top: Sequence[dict[str, Any]]) -> str:
+    if not top:
+        return "-"
+    parts: list[str] = []
+    for entry in top[:5]:
+        pages = _format_pages(entry["page_start"], entry["page_end"])
+        flags = entry["flags"]
+        flag_str = "+".join(_FLAG_CODES.get(f, f) for f in flags) if flags else "-"
+        parts.append(f"{pages}:{flag_str}")
+    return ", ".join(parts)
+
+
+def format_diagnose(config: dict[str, Any]) -> list[str]:
+    """Baris diagnostik (tanpa klaim) untuk item miss atau berstatus empty/error."""
+    lines = [f"== Diagnostik ({_config_label(config)}) =="]
+    rows = [
+        r for r in config["items"] if r["rank_strict"] is None or r["status"] in ("empty", "error")
+    ]
+    if not rows:
+        lines.append("  (tidak ada item miss/empty/error)")
+        return lines
+    for r in rows:
+        reason = r["reason"] or "-"
+        lines.append(
+            f"  {r['id']} [{r['pair']}] {r['claim_lang']}/{r['doc_lang']} "
+            f"neutral={r['n_neutral']} {r['status']}/{reason} "
+            f"q={r['n_queries']} top5=[{_format_top5(r['top'])}]"
+        )
+    return lines
+
+
+def print_diagnose(configs: Sequence[dict[str, Any]]) -> None:
+    """Cetak diagnostik untuk konfigurasi bawaan tanpa mencetak teks klaim."""
+    for config in configs:
+        if config["is_default"]:
+            print()
+            print("\n".join(format_diagnose(config)))
 
 
 # ---- CLI --------------------------------------------------------------------------------------
@@ -694,6 +916,22 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--out", type=Path, default=None, help="berkas JSON keluaran")
     parser.add_argument("--check", action="store_true", help="terapkan ambang PROVISIONAL")
     parser.add_argument("--validate-only", action="store_true", help="validasi gold lalu keluar")
+    parser.add_argument(
+        "--diagnose",
+        action="store_true",
+        help="cetak diagnostik item miss/empty/error (tanpa teks klaim)",
+    )
+    parser.add_argument(
+        "--emit-translation-template",
+        type=Path,
+        default=None,
+        help="tulis templat YAML terjemahan untuk item lintas bahasa lalu keluar",
+    )
+    parser.add_argument(
+        "--force-template",
+        action="store_true",
+        help="timpa berkas yang ada saat memakai --emit-translation-template",
+    )
     return parser
 
 
@@ -706,6 +944,18 @@ def _grid(sweep: bool) -> list[tuple[float, bool]]:
 def main(argv: Sequence[str] | None = None) -> int:
     """Titik masuk CLI; kode keluar 0, 1 (``--check`` gagal), atau 2 (masukan tidak valid)."""
     args = build_parser().parse_args(argv)
+    if args.emit_translation_template is not None:
+        try:
+            gold = load_gold(args.gold)
+            count = emit_translation_template(
+                gold, args.emit_translation_template, force=args.force_template
+            )
+        except (GoldError, OSError) as exc:
+            print(f"galat: {exc}", file=sys.stderr)
+            return 2
+        print(f"OK: {count} item lintas bahasa ditulis ke {args.emit_translation_template}")
+        return 0
+
     base_dir: Path = args.base_dir if args.base_dir is not None else Path.cwd()
     try:
         gold = load_gold(args.gold, base_dir)
@@ -735,6 +985,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     data: dict[int, _DocData] = {}
     doc_ids: dict[str, int | None] = {}
     checks: dict[str, dict[str, Any]] = {}
+    anchor_hints: dict[str, str] = {}
     for item in gold.items:
         doc = index.get_doc_by_path(names[item.id])
         doc_id: int | None = None
@@ -743,12 +994,25 @@ def main(argv: Sequence[str] | None = None) -> int:
             if doc_id not in data:
                 data[doc_id] = _DocData(index.chunks_for_doc(doc_id), doc.page_count)
         doc_ids[item.id] = doc_id
-        checks[item.id] = check_gold_item(item, data.get(doc_id) if doc_id is not None else None)
+        doc_data = data.get(doc_id) if doc_id is not None else None
+        checks[item.id] = check_gold_item(item, doc_data)
+        if (
+            checks[item.id]["anchor_found"] is False
+            and checks[item.id].get("anchor_nearest") is not None
+            and item.gold_anchor is not None
+            and doc_data is not None
+        ):
+            nearest, snippet = _find_anchor_nearest(
+                normalize_search_text(item.gold_anchor), doc_data
+            )
+            if nearest is not None:
+                anchor_hints[item.id] = _format_anchor_hint(nearest, snippet)
     warnings = gold_warnings(gold.items, checks)
     anchors: dict[int, int | None] = {}
     for doc_id, doc_data in data.items():
         found = find_back_matter_heading(doc_data.chunks, min_fraction=ANCHOR_MIN_FRACTION)
         anchors[doc_id] = None if found is None else found[0]
+    doc_langs = detect_doc_languages(index, [d for d in doc_ids.values() if d is not None])
 
     configs: list[dict[str, Any]] = []
     for penalty, use_anchor in _grid(args.sweep):
@@ -766,6 +1030,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     penalty=penalty,
                     use_anchor=use_anchor,
                     translations=variant,
+                    doc_langs=doc_langs,
                 )
             )
     anchor_report = build_anchor_report(index, doc_ids, names)
@@ -797,7 +1062,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    print_report(gold, configs, warnings, anchor_report, out_path, sweep=args.sweep)
+    print_report(
+        gold,
+        configs,
+        warnings,
+        anchor_report,
+        out_path,
+        sweep=args.sweep,
+        anchor_hints=anchor_hints,
+    )
+    if args.diagnose:
+        print_diagnose(configs)
     if args.check:
         print("== --check (ambang PROVISIONAL, belum dikalibrasi) ==")
         for note in notes:

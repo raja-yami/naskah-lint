@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -452,3 +453,294 @@ def test_determinism(tmp_path: Path, env: Path) -> None:
     assert first is not None and second is not None
     assert first["configs"] == second["configs"]
     assert first["anchor_report"] == second["anchor_report"]
+
+
+# ---- 13. diagnostik item, privasi JSON, bahasa -------------------------------------------------
+def test_item_diagnostics_and_json_privacy(tmp_path: Path, env: Path) -> None:
+    pages = [
+        [ID_FRONT, filler(60)],
+        [f"{BIO_ID} katalis alfa evidencesentinelabc77."],
+        [f"{filler(61)} katalis ragi bioetanol."],
+        [f"{filler(62)} biomassa bioetanol reaktor."],
+        [f"{filler(63)} fermentasi ragi bioetanol."],
+        [f"{filler(64)} konversi anaerobik bioetanol."],
+    ]
+    write_text_pdf(env / "id" / "diag.pdf", pages)
+    claim = (
+        "Konversi biomassa menjadi bioetanol oleh ragi pada fermentasi anaerobik "
+        "katalis alfa claimsentinelxyz99."
+    )
+    gold = write_gold(
+        tmp_path / "g.yaml",
+        [item(id="d1", claim=claim, pdf="id/diag.pdf", gold_pages=[2])],
+    )
+    code, data = run(tmp_path, gold, env, "--sweep")
+    assert code == 0 and data is not None
+    expected_top_keys = {"rank", "page_start", "page_end", "flags", "hit_strict", "hit_page"}
+    for target in [by_id(data, "d1")] + [
+        next(r for r in cfg["items"] if r["id"] == "d1") for cfg in data["configs"]
+    ]:
+        for key in ("claim_lang", "doc_lang", "n_queries", "n_warnings", "top"):
+            assert key in target
+        assert target["n_queries"] >= 1
+        assert target["n_warnings"] == 0
+        assert 1 <= len(target["top"]) <= 5
+        for entry in target["top"]:
+            assert set(entry) == expected_top_keys
+            assert isinstance(entry["hit_strict"], bool)
+            assert isinstance(entry["hit_page"], bool)
+    raw_json = (tmp_path / "ev.json").read_text(encoding="utf-8")
+    assert "claimsentinelxyz99" not in raw_json
+    assert "evidencesentinelabc77" not in raw_json
+
+
+def test_claim_and_doc_lang_detection(tmp_path: Path, env: Path) -> None:
+    write_text_pdf(env / "id" / "long_id.pdf", [[f"{ID_FRONT} {ID_FRONT}", filler(70)], [BIO_ID]])
+    gold = write_gold(
+        tmp_path / "g.yaml",
+        [
+            item(id="ii", pair="id-id", claim=CLAIM_ID_LONG, pdf="id/long_id.pdf", gold_pages=[2]),
+            item(id="ee", pair="en-en", claim=CLAIM_EN, pdf="en/b.pdf", gold_pages=[2]),
+            item(id="ie", pair="id-en", claim=CLAIM_ID_LONG, pdf="en/b.pdf", gold_pages=[2]),
+            item(id="ei", pair="en-id", claim=CLAIM_EN, pdf="id/long_id.pdf", gold_pages=[2]),
+            item(
+                id="short",
+                pair="id-id",
+                claim="Katalis ragi bioetanol anaerobik.",
+                pdf="id/long_id.pdf",
+                gold_pages=[2],
+            ),
+        ],
+    )
+    code, data = run(tmp_path, gold, env)
+    assert code == 0 and data is not None
+    assert (by_id(data, "ii")["claim_lang"], by_id(data, "ii")["doc_lang"]) == ("id", "id")
+    assert (by_id(data, "ee")["claim_lang"], by_id(data, "ee")["doc_lang"]) == ("en", "en")
+    assert (by_id(data, "ie")["claim_lang"], by_id(data, "ie")["doc_lang"]) == ("id", "en")
+    assert (by_id(data, "ei")["claim_lang"], by_id(data, "ei")["doc_lang"]) == ("en", "id")
+    assert by_id(data, "short")["claim_lang"] == "auto"
+
+
+# ---- 14. saran anchor terdekat & privasi --------------------------------------------------------
+def test_anchor_nearest_and_privacy(
+    tmp_path: Path, env: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_text_pdf(
+        env / "id" / "anchor_p2.pdf",
+        [[ID_FRONT], [filler(90), filler(91), BIO_ID], [filler(92)]],
+    )
+    near_anchor = "fermentasi anaerobik oleh bakteri mengubah biomassa menjadi bioetanol"
+    far_anchor = "kuantum gravitasi lubang hitam relativitas umum kosmologi"
+    gold = write_gold(
+        tmp_path / "g.yaml",
+        [
+            item(
+                id="near",
+                pdf="id/anchor_p2.pdf",
+                gold_anchor=near_anchor,
+                gold_pages=[2],
+            ),
+            item(
+                id="far",
+                pdf="id/anchor_p2.pdf",
+                gold_anchor=far_anchor,
+                gold_pages=[2],
+            ),
+        ],
+    )
+    code, data = run(tmp_path, gold, env)
+    assert code == 0 and data is not None
+    near_chk = by_id(data, "near")["gold_checks"]
+    assert near_chk["anchor_found"] is False
+    assert near_chk["anchor_nearest"]["score"] >= 80.0
+    assert near_chk["anchor_nearest"]["page_start"] == 2
+    assert near_chk["anchor_nearest"]["page_end"] == 2
+    assert all(not e["hit_strict"] for e in by_id(data, "near")["top"])
+
+    far_chk = by_id(data, "far")["gold_checks"]
+    assert far_chk["anchor_found"] is False
+    assert far_chk["anchor_nearest"]["score"] < 50.0
+
+    assert data["gold_warnings"] == ["near: anchor_not_found", "far: anchor_not_found"]
+    out = capsys.readouterr().out
+    assert "near: anchor_not_found; terdekat skor" in out
+    assert "hlm 2:" in out
+    assert "biomassa menjadi bioetanol" in out
+    raw_json = (tmp_path / "ev.json").read_text(encoding="utf-8")
+    assert "biomassa menjadi bioetanol" not in raw_json
+
+    empty_item = er.GoldItem(
+        id="e0", pair="id-id", claim=CLAIM_ID, pdf="id/a.pdf", gold_anchor=ANCHOR_ID
+    )
+    empty_chk = er.check_gold_item(empty_item, er._DocData([], 1))
+    assert empty_chk["anchor_found"] is False
+    assert empty_chk["anchor_nearest"] is None
+
+
+# ---- 15. --diagnose ----------------------------------------------------------------------------
+def test_diagnose_output_and_default_unchanged(
+    tmp_path: Path, env: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    dense = (
+        "Fermentasi anaerobik bioetanol biomassa konversi ragi diagnosaalpha99 "
+        "fermentasi anaerobik bioetanol biomassa."
+    )
+    pages = (
+        [[ID_FRONT], [filler(80), filler(81), f"{BIO_ID} diagnosaalpha99."]]
+        + [[filler(82 + i)] for i in range(4)]
+        + [["References", dense, dense, dense]]
+        + [[filler(86 + i)] for i in range(5)]
+        + [["zeta eta theta iota kappa lambda mu nu"]]
+    )
+    write_text_pdf(env / "id" / "diag_bm.pdf", pages)
+    write_text_pdf(env / "id" / "long_id.pdf", [[f"{ID_FRONT} {ID_FRONT}", filler(88)], [BIO_ID]])
+    gold = write_gold(
+        tmp_path / "g.yaml",
+        [
+            item(id="hit_ok", claim=CLAIM_ID_LONG, pdf="id/long_id.pdf", gold_pages=[2]),
+            item(
+                id="cross_miss",
+                pair="id-en",
+                claim=(
+                    "Penelitian yang dilakukan ini adalah tentang efek dari "
+                    "katalis tersebut diagnosabeta88."
+                ),
+                pdf="en/b.pdf",
+                gold_pages=[2],
+            ),
+            item(
+                id="bm_miss",
+                pair="id-id",
+                claim="Konversi biomassa menjadi bioetanol diagnosaalpha99 pada fermentasi ragi.",
+                pdf="id/diag_bm.pdf",
+                gold_anchor="zeta eta theta iota kappa lambda",
+            ),
+        ],
+    )
+    shared_out = tmp_path / "same.json"
+    code1 = er.main(
+        [
+            "--gold", str(gold), "--base-dir", str(env),
+            "--eval-dir", str(tmp_path / "ev1"), "--out", str(shared_out),
+        ]
+    )  # fmt: skip
+    out_plain = capsys.readouterr().out
+    code2 = er.main(
+        [
+            "--gold", str(gold), "--base-dir", str(env),
+            "--eval-dir", str(tmp_path / "ev2"), "--out", str(shared_out), "--diagnose",
+        ]
+    )  # fmt: skip
+    out_diag = capsys.readouterr().out
+    assert code1 == 0 and code2 == 0
+    assert "== Diagnostik" not in out_plain
+    assert out_diag.startswith(out_plain)
+    diag_tail = out_diag[len(out_plain) :]
+    assert "== Diagnostik" in diag_tail
+    assert "cross_miss [id-en]" in diag_tail
+    assert "bm_miss [id-id]" in diag_tail
+    assert "hit_ok" not in diag_tail
+    assert "empty/cross_lingual_no_query" in diag_tail
+    assert re.search(r"\b\d+(?:-\d+)?:-", diag_tail)
+    assert re.search(r"\b\d+(?:-\d+)?:BM\b", diag_tail)
+    assert "diagnosaalpha99" not in diag_tail
+    assert "diagnosabeta88" not in diag_tail
+
+
+# ---- 16. --emit-translation-template & load_translations ---------------------------------------
+def test_emit_translation_template(
+    tmp_path: Path, env: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gold = write_gold(
+        tmp_path / "g.yaml",
+        [
+            item(id="ii", pair="id-id", claim=CLAIM_ID, pdf="id/a.pdf", gold_pages=[2]),
+            item(id="ee", pair="en-en", claim=CLAIM_EN, pdf="en/b.pdf", gold_pages=[2]),
+            item(id="ie", pair="id-en", claim=CLAIM_ID_LONG, pdf="en/b.pdf", gold_pages=[2]),
+            item(id="ei", pair="en-id", claim=CLAIM_EN, pdf="id/a.pdf", gold_pages=[2]),
+        ],
+    )
+    tpl = tmp_path / "nested" / "tpl.yaml"
+    eval_dir = tmp_path / "ev_tpl"
+    out_json = tmp_path / "ev_tpl.json"
+    code = er.main(
+        [
+            "--gold", str(gold), "--eval-dir", str(eval_dir), "--out", str(out_json),
+            "--emit-translation-template", str(tpl),
+        ]
+    )  # fmt: skip
+    assert code == 0
+    assert tpl.is_file()
+    assert not eval_dir.exists() and not out_json.exists()
+    raw_text = tpl.read_text(encoding="utf-8")
+    parsed = yaml.safe_load(raw_text)
+    assert parsed["version"] == 1
+    assert list(parsed["translations"]) == ["ie", "ei"]
+    assert parsed["translations"] == {"ie": "", "ei": ""}
+    assert CLAIM_ID_LONG in raw_text and CLAIM_EN in raw_text
+
+    tpl.write_text("sentinel: keep\n", encoding="utf-8")
+    capsys.readouterr()
+    code_refuse = er.main(["--gold", str(gold), "--emit-translation-template", str(tpl)])
+    assert code_refuse == 2
+    assert "sudah ada" in capsys.readouterr().err
+    assert tpl.read_text(encoding="utf-8") == "sentinel: keep\n"
+
+    code_force = er.main(
+        ["--gold", str(gold), "--emit-translation-template", str(tpl), "--force-template"]
+    )
+    assert code_force == 0
+    assert yaml.safe_load(tpl.read_text(encoding="utf-8"))["translations"] == {"ie": "", "ei": ""}
+
+
+def test_load_translations_template_and_legacy(
+    tmp_path: Path, env: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gold_path = _cross_gold(tmp_path)
+    gold = er.load_gold(gold_path, env)
+
+    tpl = tmp_path / "tpl.yaml"
+    tpl.write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "translations": {
+                    "plain": "conversion biomass bioethanol fermentation anaerobic yeast",
+                    "num": "   ",
+                },
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    loaded = er.load_translations(tpl, gold)
+    assert loaded == {"plain": "conversion biomass bioethanol fermentation anaerobic yeast"}
+    assert "1 terjemahan kosong dilewati" in capsys.readouterr().out
+
+    legacy = tmp_path / "legacy.yaml"
+    legacy.write_text(
+        yaml.safe_dump({"plain": "conversion biomass bioethanol fermentation anaerobic yeast"}),
+        encoding="utf-8",
+    )
+    assert er.load_translations(legacy, gold) == loaded
+    assert capsys.readouterr().out == ""
+
+    bad_tpl = tmp_path / "bad_tpl.yaml"
+    bad_tpl.write_text(
+        yaml.safe_dump({"version": 1, "translations": {"unknown_id": ""}}), encoding="utf-8"
+    )
+    with pytest.raises(er.GoldError, match="unknown_id"):
+        er.load_translations(bad_tpl, gold)
+
+    bad_legacy = tmp_path / "bad_legacy.yaml"
+    bad_legacy.write_text(yaml.safe_dump({"unknown_id": "x"}), encoding="utf-8")
+    with pytest.raises(er.GoldError, match="unknown_id"):
+        er.load_translations(bad_legacy, gold)
+
+    code1, res_tpl = run(tmp_path, gold_path, env, "--translations", str(tpl), tag="ev_tpl")
+    code2, res_leg = run(tmp_path, gold_path, env, "--translations", str(legacy), tag="ev_leg")
+    assert code1 == 0 and code2 == 0 and res_tpl is not None and res_leg is not None
+    rec_tpl = next(c for c in res_tpl["configs"] if c["translation"] == "recorded")
+    rec_leg = next(c for c in res_leg["configs"] if c["translation"] == "recorded")
+    assert rec_tpl["metrics"] == rec_leg["metrics"]
+    assert rec_tpl["items"] == rec_leg["items"]
