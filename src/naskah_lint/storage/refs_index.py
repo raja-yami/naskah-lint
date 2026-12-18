@@ -454,21 +454,37 @@ class RefsIndex:
                 "text, text_norm, token_count FROM source_chunks WHERE doc_id = ? ORDER BY ord",
                 (doc_id,),
             ).fetchall()
-        return [
-            StoredChunk(
-                chunk_id=r[0],
-                doc_id=r[1],
-                ord=r[2],
-                page_start=r[3],
-                page_end=r[4],
-                char_start=r[5],
-                char_end=r[6],
-                text=r[7],
-                text_norm=r[8],
-                token_count=r[9],
-            )
-            for r in rows
-        ]
+        return [self._stored_chunk(r) for r in rows]
+
+    @staticmethod
+    def _stored_chunk(r: Sequence[Any]) -> StoredChunk:
+        return StoredChunk(
+            chunk_id=r[0],
+            doc_id=r[1],
+            ord=r[2],
+            page_start=r[3],
+            page_end=r[4],
+            char_start=r[5],
+            char_end=r[6],
+            text=r[7],
+            text_norm=r[8],
+            token_count=r[9],
+        )
+
+    def chunk_window(self, doc_id: int, ord_: int, radius: int = 1) -> list[StoredChunk]:
+        """Potongan ``ord_`` beserta tetangganya (``ord_ - radius`` .. ``ord_ + radius``).
+
+        Hanya potongan yang diminta yang dibaca, jadi pemakaian memori tidak bergantung pada
+        ukuran dokumen. Berguna untuk mengevaluasi teks yang melintasi batas potongan.
+        """
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT chunk_id, doc_id, ord, page_start, page_end, char_start, char_end, "
+                "text, text_norm, token_count FROM source_chunks "
+                "WHERE doc_id = ? AND ord BETWEEN ? AND ? ORDER BY ord",
+                (doc_id, max(0, ord_ - radius), ord_ + radius),
+            ).fetchall()
+        return [self._stored_chunk(r) for r in rows]
 
     def front_matter(self, max_page: int = 2) -> dict[int, list[tuple[str, str]]]:
         """Teks asli dan ternormalisasi potongan halaman awal, per ``doc_id`` (untuk pemetaan).

@@ -110,11 +110,12 @@ def check(
         "--refs-dir",
         "-r",
         help=(
-            "[Aktif untuk source_grounding] Folder PDF referensi lokal. Indeks disinkronkan "
-            "otomatis dan inkremental (berkas yang tidak berubah dilewati), lalu kutipan "
+            "[Aktif untuk source_grounding dan similarity] Folder PDF referensi lokal. Indeks "
+            "disinkronkan otomatis dan inkremental (berkas yang tidak berubah dilewati). Kutipan "
             "langsung (GROUND-003) dan angka (GROUND-004) pada kalimat bersitasi dicocokkan ke "
-            "PDF sumbernya, 100% lokal. Kemiripan/patchwriting terhadap folder ini BELUM tersedia. "
-            "Tanpa flag ini folder tidak dibaca."
+            "PDF sumbernya; kemiripan teks (SIM-002, maks. WARNING) dihitung terhadap semua PDF "
+            "di folder ini, disitir atau tidak. 100% lokal, hanya petunjuk untuk ditinjau. "
+            "Tanpa flag ini folder tidak dibaca (v0.3)."
         ),
     ),
     refs_index_db: Path = typer.Option(
@@ -155,7 +156,7 @@ def check(
     semantic: bool = typer.Option(
         False,
         "--semantic",
-        help="[Belum aktif] Audit klaim semantik via LLM lokal (v0.3).",
+        help="[Belum aktif] Audit klaim semantik via LLM lokal (v0.4).",
     ),
 ) -> None:
     """Audit naskah: anti-AI slop, sinkronisasi sitasi, audit draf mandiri, dan bibliografi."""
@@ -168,7 +169,7 @@ def check(
 
     if semantic:
         err_console.print(
-            "[yellow]Peringatan:[/yellow] --semantic belum diimplementasikan (roadmap v0.3). "
+            "[yellow]Peringatan:[/yellow] --semantic belum diimplementasikan (roadmap v0.4). "
             "Flag diabaikan."
         )
     if refs_dir is not None and not refs_dir.is_dir():
@@ -320,8 +321,8 @@ def index_refs(
     render_sync(console, result, stats)
     console.print(
         "[yellow]Catatan:[/yellow] indeks ini dipakai oleh 'check --refs-dir' (disinkronkan "
-        "otomatis di sana), belum oleh 'verify-refs'. Kemiripan terhadap PDF dan pemeriksaan "
-        "rumus belum tersedia (roadmap v0.3)."
+        "otomatis di sana), belum oleh 'verify-refs'. Pemeriksaan rumus belum tersedia "
+        "(roadmap)."
     )
 
 

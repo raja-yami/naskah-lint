@@ -5,7 +5,7 @@ description: >
   modul/referensi dasar. Data pengamatan, prosedur, dan hasil ukur dianggap
   milik penulis sehingga tidak diperiksa sebagai klaim tanpa sitasi, dan
   prosedur yang berulang antar percobaan tidak dianggap duplikasi.
-  Pencocokan angka terhadap modul di ./refs/ aktif dengan check --refs-dir (v0.3).
+  Pencocokan angka dan kemiripan teks terhadap modul di ./refs/ aktif dengan check --refs-dir (v0.3).
 
 languages:
   - id
@@ -52,9 +52,15 @@ duplication_exempt_sections:
 thresholds:
   min_sentence_burstiness_std: 3.5
   max_rigid_transition_ratio: 0.35
-  # Dicadangkan untuk kemiripan terhadap ./refs/ (v0.3):
+  # SIM-002 kemiripan teks terhadap ./refs/ (v0.3, hanya dengan check --refs-dir; maks. WARNING).
+  # skor = 0,5 * containment shingle 4 kata + 0,5 * fuzzy partial_ratio.
+  local_similarity_info: 0.65
   local_similarity_warning: 0.82
-  local_similarity_error: 0.90
+  local_similarity_cited_warning: 0.94  # bila PDF-nya sudah disitir di paragraf itu
+  similarity_min_words: 25
+  similarity_segment_words: 45
+  similarity_candidates: 8
+  similarity_max_issues: 25
   # Audit draf mandiri (v0.2a):
   grounding_min_words: 12
   internal_max_issues: 25
@@ -76,7 +82,7 @@ checks:
   grounding_internal: true
   duplication_internal: true
   source_grounding: true   # GROUND-003/004; hanya berjalan bila check --refs-dir diberikan
-  similarity: false        # ./refs/ belum tersedia (v0.3)
+  similarity: true         # SIM-002; hanya berjalan bila check --refs-dir diberikan
   claim_auditor: false
   # GROUND-002 (v0.2b, opt-in): pakai abstrak dari cache lokal; ambil dari OpenAlex/
   # Crossref hanya bila --online (yang dikirim hanya DOI/OpenAlex ID, bukan teks naskah).

@@ -293,13 +293,13 @@ def test_profile_rejects_invalid_section_regex() -> None:
         ProfileConfig.model_validate({"grounding_exempt_sections": ["("]})
 
 
-def test_all_profiles_declare_v02a_checks_and_stub_flags_off(rules_dir: Path) -> None:
+def test_all_profiles_declare_v02a_checks_and_refs_flags_on(rules_dir: Path) -> None:
     for name in ("skripsi", "makalah", "laporan_praktikum"):
         profile = load_profile(name, rules_dir)
         assert profile.checks["grounding_internal"] is True
         assert profile.checks["duplication_internal"] is True
         assert profile.checks["source_grounding"] is True  # hanya berjalan dengan --refs-dir
-        assert profile.checks["similarity"] is False
+        assert profile.checks["similarity"] is True  # hanya berjalan dengan --refs-dir
         assert profile.grounding_rule_files
 
 

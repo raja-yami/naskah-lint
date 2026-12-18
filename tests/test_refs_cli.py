@@ -159,9 +159,10 @@ def test_check_uses_the_index_only_with_refs_dir_and_verify_refs_stays_inactive(
     _d, report = run_check(doc, "makalah", refs_dir=refs, refs_index_db=db)
     [note] = [n for n in report.notes if n.startswith("--refs-dir")]
     assert "aktif untuk source_grounding" in note and "similarity" in note
+    assert "belum tersedia" not in note
     assert db.exists()
     out = _flat(runner.invoke(app, ["check", "--help"]).output)
-    assert "Aktif untuk source_grounding" in out and "BELUM tersedia" in out
+    assert "Aktif untuk source_grounding dan" in out and "BELUM tersedia" not in out
     out = _flat(runner.invoke(app, ["verify-refs", "--help"]).output)
     assert "BELUM AKTIF" in out and "TIDAK dibaca" in out
     json_out = tmp_path / "r.json"

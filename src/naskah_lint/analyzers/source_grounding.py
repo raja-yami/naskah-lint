@@ -16,7 +16,7 @@ Kutipan dicocokkan pada teks yang dinormalisasi (huruf kecil, tanpa aksen, tanpa
 spasi), sehingga pemenggalan kata lintas baris, variasi tanda kutip/apostrof, ligatur, dan spasi
 berlebih tidak menggagalkan kecocokan. Potongan indeks yang saling tumpang-tindih digabung
 kembali lewat posisi karakternya, sehingga kutipan yang melintasi batas potongan tetap ketemu.
-Elipsis (``...``, ``…``) dan sisipan ``[...]`` memecah kutipan menjadi bagian yang dicocokkan
+Elipsis (``...``, ``â€¦``) dan sisipan ``[...]`` memecah kutipan menjadi bagian yang dicocokkan
 sendiri-sendiri. Kutipan yang bahasanya berbeda dari PDF sumber (terjemahan) dilewati.
 
 Angka dinormalisasi lintas format (``12,5%`` = ``12.5%``; ``1.500`` = ``1,500`` = 1500; bentuk
@@ -251,7 +251,7 @@ def _category(resolution: Resolution) -> str:
     return resolution.status
 
 
-def _mask_quotes(text: str) -> tuple[str, list[tuple[int, int, str]]]:
+def mask_quotes(text: str) -> tuple[str, list[tuple[int, int, str]]]:
     """Kembalikan teks bertopeng (isi kutipan jadi ``x``) dan daftar ``(awal, akhir, isi)``.
 
     Topeng menjaga panjang teks sehingga offset sitasi tetap berlaku, dan mencegah titik di dalam
@@ -468,7 +468,7 @@ class SourceGroundingAnalyzer:
                 continue
             if not own and not footnotes:
                 continue
-            masked, quotes = _mask_quotes(paragraph.text)
+            masked, quotes = mask_quotes(paragraph.text)
             spans = sentence_spans(masked)
             for start, end, inner in quotes:
                 unit = self._inline_quote_unit(paragraph, spans, start, end, inner, own, footnotes)
@@ -539,7 +539,7 @@ class SourceGroundingAnalyzer:
         if not keys and paragraph.index > 0:
             previous = document.paragraphs[paragraph.index - 1]
             if not previous.is_heading and not previous.is_quote:
-                masked, _ = _mask_quotes(previous.text)
+                masked, _ = mask_quotes(previous.text)
                 spans = sentence_spans(masked)
                 if spans:
                     keys = self._keys_in(by_paragraph.get(previous.index, []), *spans[-1])

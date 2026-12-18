@@ -3,8 +3,8 @@ description: >
   Profil ketat untuk skripsi, tesis, dan tugas akhir. Menekankan konsistensi
   sitasi in-text dan daftar pustaka, keabsahan DOI/metadata jurnal, audit draf
   mandiri (klaim tanpa sitasi dan duplikasi internal), serta pencegahan frasa
-  klise AI. Pencocokan kutipan dan angka ke PDF di ./refs/ aktif dengan check --refs-dir (v0.3);
-  rumus dan kemiripan patchwriting terhadap PDF lokal belum tersedia.
+  klise AI. Pencocokan kutipan, angka, dan kemiripan teks (patchwriting) ke PDF di ./refs/ aktif dengan
+  check --refs-dir (v0.3); pemeriksaan rumus belum tersedia.
 
 languages:
   - id
@@ -51,9 +51,15 @@ duplication_exempt_sections:
 thresholds:
   min_sentence_burstiness_std: 5.0
   max_rigid_transition_ratio: 0.20
-  # Dicadangkan untuk kemiripan terhadap ./refs/ (v0.3):
+  # SIM-002 kemiripan teks terhadap ./refs/ (v0.3, hanya dengan check --refs-dir; maks. WARNING).
+  # skor = 0,5 * containment shingle 4 kata + 0,5 * fuzzy partial_ratio.
+  local_similarity_info: 0.55
   local_similarity_warning: 0.72
-  local_similarity_error: 0.85
+  local_similarity_cited_warning: 0.90  # bila PDF-nya sudah disitir di paragraf itu
+  similarity_min_words: 25
+  similarity_segment_words: 45
+  similarity_candidates: 8
+  similarity_max_issues: 25
   # Audit draf mandiri (v0.2a):
   grounding_min_words: 12
   internal_max_issues: 25
@@ -75,7 +81,7 @@ checks:
   grounding_internal: true
   duplication_internal: true
   source_grounding: true   # GROUND-003/004; hanya berjalan bila check --refs-dir diberikan
-  similarity: false        # ./refs/ belum tersedia (v0.3)
+  similarity: true         # SIM-002; hanya berjalan bila check --refs-dir diberikan
   claim_auditor: false
   # GROUND-002 (v0.2b, opt-in): pakai abstrak dari cache lokal; ambil dari OpenAlex/
   # Crossref hanya bila --online (yang dikirim hanya DOI/OpenAlex ID, bukan teks naskah).

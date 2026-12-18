@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from naskah_lint.analyzers.similarity import LocalSimilarityAnalyzer
 from naskah_lint.analyzers.source_grounding import (
     SourceGroundingAnalyzer,
     claim_numbers,
@@ -17,7 +16,7 @@ from naskah_lint.analyzers.source_grounding import (
     squash,
 )
 from naskah_lint.cli import app
-from naskah_lint.models.schemas import Document, DocumentFormat, Issue, IssueCategory, Severity
+from naskah_lint.models.schemas import Issue, IssueCategory, Severity
 from naskah_lint.pipeline import run_check, select_parser
 from naskah_lint.storage.refs_index import RefsIndex
 from naskah_lint.storage.refs_indexer import RefsIndexer
@@ -329,7 +328,7 @@ def test_run_check_with_refs_dir_syncs_incrementally_and_reports(
     assert first.metrics["refs_reindexed"] == 1
     assert {"GROUND-003", "GROUND-004"} <= {i.rule_id for i in first.issues}
     notes = "\n".join(first.notes)
-    assert "aktif untuk source_grounding" in notes and "belum tersedia" in notes
+    assert "aktif untuk source_grounding" in notes and "SIM-002" in notes
     assert "1 baru" in notes and "tidak bisa diverifikasi" in notes
 
     progress.clear()
@@ -396,13 +395,7 @@ def test_cli_check_with_refs_dir_writes_json_and_help_is_honest(
 
     helped = runner.invoke(app, ["check", "--help"]).output
     flat = " ".join(helped.split())
-    assert "source_grounding" in flat and "BELUM tersedia" in flat
+    assert "source_grounding" in flat and "similarity" in flat and "BELUM tersedia" not in flat
 
     missing = runner.invoke(app, ["check", str(doc), "--refs-dir", str(tmp_path / "tidak_ada")])
     assert missing.exit_code == 1 and "tidak ditemukan" in missing.output
-
-
-def test_similarity_stub_still_not_implemented() -> None:
-    doc = Document(path=Path("skripsi.docx"), format=DocumentFormat.DOCX)
-    with pytest.raises(NotImplementedError):
-        LocalSimilarityAnalyzer(Path("tests/fixtures/refs")).analyze(doc)

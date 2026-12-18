@@ -35,7 +35,7 @@ def _flat(text: str) -> str:
 
 def test_check_help_labels_refs_dir_honestly_and_verify_refs_stays_inactive() -> None:
     out = _flat(runner.invoke(app, ["check", "--help"]).output)
-    assert "Aktif untuk source_grounding" in out and "BELUM tersedia" in out
+    assert "Aktif untuk source_grounding dan" in out and "BELUM tersedia" not in out
     out = _flat(runner.invoke(app, ["verify-refs", "--help"]).output)
     assert "BELUM AKTIF" in out and "TIDAK dibaca" in out
 
@@ -48,7 +48,7 @@ def test_report_notes_state_what_refs_dir_does_and_does_not_do(tmp_path: Path) -
     _d, report = run_check(doc, "makalah", refs_dir=refs, refs_index_db=tmp_path / "i.sqlite")
     [note] = [n for n in report.notes if n.startswith("--refs-dir")]
     assert "aktif untuk source_grounding" in note and "GROUND-003" in note
-    assert "similarity" in note and "belum tersedia" in note
+    assert "similarity" in note and "SIM-002" in note and "belum tersedia" not in note
     _d, plain = run_check(doc, "makalah")
     assert not any("--refs-dir" in n for n in plain.notes)
 

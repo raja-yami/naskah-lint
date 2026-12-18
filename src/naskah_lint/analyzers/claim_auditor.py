@@ -21,6 +21,6 @@ class ClaimAuditor:
     def analyze(self, document: Document) -> list[Issue]:
         """Compare paraphrased claims in the draft against retrieved ./refs/ passages.
 
-        Status: Stub awal (v0.3). Membutuhkan fitur opsional [semantic].
+        Status: Stub awal (v0.4). Membutuhkan fitur opsional [semantic].
         """
-        raise NotImplementedError("ClaimAuditor.analyze belum diimplementasikan (roadmap v0.3).")
+        raise NotImplementedError("ClaimAuditor.analyze belum diimplementasikan (roadmap v0.4).")

@@ -2,11 +2,11 @@
 
 Transparansi adalah bagian utama dari proyek ini. Berikut hal-hal yang secara mendasar berada di luar cakupan `naskah-lint`:
 
-1. **Bukan Pengganti Turnitin / iThenticate:** Kemiripan yang diperiksa hanya antar paragraf di dalam naskah itu sendiri (`SIM-001`, aktif di v0.2a) dan, mulai v0.3, terhadap koleksi PDF di folder `./refs/` milik mahasiswa sendiri. Alat ini tidak membandingkan dengan miliaran halaman web atau repositori skripsi kampus seluruh dunia.
+1. **Bukan Pengganti Turnitin / iThenticate:** Kemiripan yang diperiksa hanya antar paragraf di dalam naskah itu sendiri (`SIM-001`, aktif di v0.2a) dan, dengan `check --refs-dir` (v0.3, `SIM-002`), terhadap koleksi PDF di folder `./refs/` milik mahasiswa sendiri. Alat ini tidak membandingkan dengan miliaran halaman web atau repositori skripsi kampus seluruh dunia.
 2. **Tidak Menjamin Skor AI Detector 0%:** Alat detektor AI komersial bekerja secara probabilistik dan sering memberi *false positive* pada tulisan akademik formal manusia. Tujuan `naskah-lint` adalah meningkatkan kejernihan dan ketepatan sitasi, bukan mengakali detektor.
-3. **Bergantung pada Ketersediaan PDF di `./refs/` (untuk pemeriksaan isi sumber):** Kutipan dari buku cetak fisik, arsip non-digital, atau jurnal berbayar yang PDF-nya tidak diletakkan di `./refs/` tidak dapat diverifikasi isinya oleh modul `source_grounding` maupun `similarity` terhadap PDF. `source_grounding` (kutipan langsung dan angka) sudah aktif lewat `check --refs-dir` sejak v0.3 langkah 6; `similarity` masih stub (langkah 7) dan pemeriksaan rumus belum ada. Audit draf mandiri (v0.2a) tidak membutuhkan `./refs/`.
+3. **Bergantung pada Ketersediaan PDF di `./refs/` (untuk pemeriksaan isi sumber):** Kutipan dari buku cetak fisik, arsip non-digital, atau jurnal berbayar yang PDF-nya tidak diletakkan di `./refs/` tidak dapat diverifikasi isinya oleh modul `source_grounding` maupun `similarity` terhadap PDF. `source_grounding` (kutipan langsung dan angka) dan `similarity` (`SIM-002`) sudah aktif lewat `check --refs-dir` sejak v0.3 langkah 6 dan 7; pemeriksaan rumus belum ada. Audit draf mandiri (v0.2a) tidak membutuhkan `./refs/`.
 4. **Bukan Penilai Kebakuan Ilmiah Mutlak:** Alat ini tidak dapat menggantikan bimbingan dosen pembimbing dalam menilai kebaruan riset, validitas rancangan eksperimen, atau ketepatan interpretasi statistik.
-5. **Status Implementasi (`v0.2b`, paket `0.2.1`):** Parser `.md`, `.docx`, dan `.pdf` berbasis teks, `SlopLinter`, `CitationSyncAnalyzer`, `BibVerifier`, audit draf mandiri, dan `GROUND-002` (opt-in, semua `INFO`) sudah aktif. Parser `.tex`, OCR PDF scan, kemiripan terhadap PDF di `./refs/` (`similarity`), pemeriksaan rumus, dan `ClaimAuditor` belum tersedia (v0.3). Pemeriksaan kutipan langsung dan angka terhadap `./refs/` (`GROUND-003`/`GROUND-004`) aktif dengan `--refs-dir` (v0.3 langkah 6, belum dirilis).
+5. **Status Implementasi (`v0.2b`, paket `0.2.1`):** Parser `.md`, `.docx`, dan `.pdf` berbasis teks, `SlopLinter`, `CitationSyncAnalyzer`, `BibVerifier`, audit draf mandiri, dan `GROUND-002` (opt-in, semua `INFO`) sudah aktif. Parser `.tex`, OCR PDF scan, pemeriksaan rumus, dan `ClaimAuditor` (v0.4) belum tersedia. Pemeriksaan kutipan langsung, angka, dan kemiripan terhadap `./refs/` (`GROUND-003`/`GROUND-004`/`SIM-002`) aktif dengan `--refs-dir` (v0.3 langkah 6 dan 7, belum dirilis).
 
 ## Keterbatasan Verifikasi Pustaka Online (`BibVerifier`, v0.3)
 
@@ -26,9 +26,9 @@ Transparansi adalah bagian utama dari proyek ini. Berikut hal-hal yang secara me
 
 ## Keterbatasan Indeks Korpus `./refs/` (`index-refs`, v0.3 langkah 5)
 
-Indeks ini dipakai oleh `source_grounding` (lewat `check --refs-dir`, langkah 6); `similarity` (langkah 7) belum ada.
+Indeks ini dipakai oleh `source_grounding` dan `similarity` (lewat `check --refs-dir`, langkah 6 dan 7).
 
-- **Dipakai oleh `check --refs-dir`, belum oleh `verify-refs`.** `check --refs-dir` menyinkronkan indeks sendiri sebelum memeriksa, jadi `index-refs` manual tidak wajib. Tanpa `--refs-dir`, mengindeks `./refs/` tidak mengubah hasil audit apa pun. Pemeriksaan rumus dan kemiripan lokal (langkah 7) belum ada.
+- **Dipakai oleh `check --refs-dir`, belum oleh `verify-refs`.** `check --refs-dir` menyinkronkan indeks sendiri sebelum memeriksa, jadi `index-refs` manual tidak wajib. Tanpa `--refs-dir`, mengindeks `./refs/` tidak mengubah hasil audit apa pun. Pemeriksaan rumus belum ada.
 - **Tanpa OCR.** PDF hasil pindai atau gambar tanpa lapisan teks dicatat `no_text`, dilaporkan sebagai ringkasan `INFO`, dan tidak bisa dicari. Teks dari PDF yang lapisan teksnya rusak (karakter selang-seling, layer rumus bertumpuk, font tanpa pemetaan Unicode) ikut tersimpan rusak, dan kutipan yang benar bisa gagal dicocokkan nanti.
 - **Hanya `.pdf`.** `.epub`, `.docx`, `.txt`, dan gambar di `./refs/` diabaikan. Buku cetak fisik tidak bisa diindeks.
 - **Ekstraksi memakai heuristik tata letak yang sama dengan `PdfParser`.** Urutan baca dua kolom, header/footer berulang, dan daftar isi ditangani *best-effort*; tabel, catatan kaki, rumus, dan keterangan gambar bisa terbaca di urutan yang tidak wajar atau ikut terbuang. Paragraf yang melintasi halaman digabung hanya bila halaman berikutnya diawali huruf kecil.
@@ -56,6 +56,22 @@ Indeks ini dipakai oleh `source_grounding` (lewat `check --refs-dir`, langkah 6)
 - **Sinkronisasi indeks otomatis memakan waktu pada run pertama** (ekstraksi `pdfplumber` sekitar 0,2 detik per halaman); run berikutnya melewati berkas yang tidak berubah. Folder yang tidak ada menghentikan `check` dengan galat; indeks yang rusak membuat `source_grounding` dilewati dengan catatan.
 - **`--refs-dir` pada `check` kini harus eksplisit.** Folder `./refs` yang kebetulan ada tidak dibaca otomatis. `--refs-dir` pada `verify-refs` masih belum aktif (folder tidak dibaca).
 - **Privasi.** Pencocokan 100% lokal; `evidence` temuan memuat kutipan naskah dan cuplikan teks PDF sumber (maks. 200 karakter), sehingga laporan JSON/HTML memuat potongan tulisan Anda dan sumber. Jangan membagikannya bila itu sensitif.
+
+## Keterbatasan `similarity` (`SIM-002`, `check --refs-dir`, v0.3 langkah 7)
+
+`SIM-002` (maksimal `WARNING`, tidak pernah `ERROR`) menandai bagian naskah yang teksnya sangat dekat dengan PDF di `./refs/`. Ini petunjuk untuk ditinjau, bukan penilaian plagiarisme, dan tidak menggantikan Turnitin/iThenticate.
+
+- **Hanya terhadap PDF yang Anda taruh di `./refs/`.** Tidak ada perbandingan dengan web, repositori kampus, atau karya mahasiswa lain. Buku cetak, jurnal berbayar yang PDF-nya tidak ada di folder, dan PDF pindai (`no_text`, tanpa OCR) tidak ikut dibandingkan; ketiadaan temuan tidak berarti naskah bebas dari kemiripan.
+- **Teks yang sama bukan berarti penjiplakan.** Definisi baku, nama metode, kalimat prosedur standar, atau bagian yang memang Anda tulis lebih dulu lalu dimuat di PDF itu (mis. artikel Anda sendiri sebagai sumber skripsi) bisa bernilai tinggi. Karena itu severity dibatasi `WARNING` dan pesannya faktual.
+- **Parafrasa berat dan terjemahan tidak terdeteksi.** Skor berbasis kemiripan permukaan (shingle 4 kata dan `partial_ratio`). Pengubahan susunan dan pilihan kata yang sungguh berbeda, atau terjemahan lintas bahasa, bernilai rendah. Sebaliknya penggantian beberapa kata saja ("patchwriting") masih terdeteksi.
+- **Ambang adalah titik awal, belum dikalibrasi pada korpus nyata.** Nilai `local_similarity_info`/`warning`/`cited_warning` ditentukan dari PDF sintetis; kalibrasi pada korpus nyata dijadwalkan. Naikkan ambang di profil bila terlalu bising, atau matikan dengan `checks.similarity: false`.
+- **Bila PDF sudah disitir pada paragraf itu**, `WARNING` baru muncul pada kemiripan sangat tinggi (>= 0,90 di `skripsi`), yaitu teks nyaris verbatim tanpa tanda kutip; di bawahnya `INFO`. Pemetaan sitasi ke PDF memakai `RefsResolver` yang konservatif, sehingga sumber yang tidak terpetakan dilaporkan `cited: false` walau sebenarnya disitir.
+- **Kutipan bertanda kutip hanya dikecualikan bila kalimatnya bersitasi.** Kutipan tanpa sitasi tetap dibandingkan (dan akan terdeteksi). Blok kutipan (Markdown `>` atau style Quote di `.docx`) dilewati seluruhnya. Tanda kutip tunggal (`'...'`) tidak dikenali; parafrasa panjang yang diberi tanda kutip tunggal tetap dibandingkan.
+- **Segmen pendek, judul, daftar pustaka, dan teks bernuansa angka/simbol dilewati** (`similarity_min_words` = 25 token, rasio huruf >= 0,6). Kalimat salinan yang pendek di tengah paragraf dengan segmen lain yang berbeda bisa terlewat karena segmen terdiri dari kelompok kalimat (~45 kata).
+- **Artefak ekstraksi PDF memengaruhi skor.** Pemenggalan kata lintas baris, teks dua kolom yang terbaca tidak berurutan, atau header/footer yang menyatu dengan isi menurunkan skor atau menggeser rentang halaman. Rentang halaman adalah halaman potongan yang bersinggungan, bukan halaman persis kalimat.
+- **Satu temuan per pasangan (paragraf, PDF)** dengan segmen terbaik; jumlah temuan dibatasi `thresholds.similarity_max_issues` (25).
+- **Kecepatan.** Setelah sinkronisasi indeks, sekitar 40 ms per segmen dengan FTS5 dan sekitar 90 ms dengan BM25 cadangan pada korpus uji sintetis (30 PDF, 300 halaman, 1200 potongan; 155 segmen: 7 dan 14 detik). Skripsi dengan ribuan segmen dan korpus besar bisa memakan satu menit lebih. Memori tetap rendah (puncak ~15-20 MB pada uji itu, di luar indeks BM25 cadangan yang memuat teks ternormalisasi seluruh korpus).
+- **Privasi.** Seluruh perbandingan lokal; `evidence` memuat cuplikan segmen naskah dan cuplikan teks PDF (maks. 200 karakter), sehingga laporan JSON/HTML memuat potongan tulisan Anda dan sumber.
 
 ## Keterbatasan Audit Draf Mandiri (`GROUND-001`, `SIM-001`)
 
