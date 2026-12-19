@@ -48,6 +48,21 @@ Fitur evaluasi & ekspor (skema JSON v2):
   berturut-turut dengan jeda 5 detik di bawah ambang; peringatan memakai margin rearm 128 MiB.
   Setelah setiap ``_retrieve_pair``, ``ram_guard.raise_if_tripped()`` dipanggil karena
   ``claim_retrieval`` menelan ``Exception`` dari penerjemah.
+- Opsi CLI ``--sets`` (bawaan ``proxy,synth,pair,real``) memilih himpunan yang dievaluasi; urutan
+  dinormalkan secara kanonik dan run dengan set tidak lengkap ditandai ``run.partial_run = True``
+  serta ``info.cli_gate.passed = None`` (alasan ``run_parsial`` bila seluruh komponen sudah
+  dinilai).
+- Opsi CLI ``--synth-subset {all,dev,test,dev-only}``: nilai ``dev`` lama tetap menambahkan butir
+  uji sebagai baris tambahan (``extra_test``) agar ``J3s_test`` terhitung, sedangkan ``dev-only``
+  TIDAK pernah menambahkan maupun menjalankan butir uji (baik ``end-to-end`` maupun
+  ``gold-evidence``) dan menolak kebocoran lewat alasan ``dev_only_test_leak``.
+- Opsi CLI ``--run-label`` (opsional; maks. 80 karakter ASCII cetak) mencatat label run di JSON
+  (``run.label``) dan terminal (``LABEL: <label>``).
+- Diagnostik kutipan numerik bebas teks (``quote_diag``) direkam di ``CallRecorder.record_call``
+  untuk peran ``judge`` dan ``judge_gold`` berstatus ``ok`` (selain itu ``None``) tanpa menyimpan
+  teks klaim, bukti, kutipan, maupun alasan model; ringkasan agregat dicatat di
+  ``quote_diag_summary`` dan ambang klasifikasi deskriptif di ``run.quote_diag_thresholds``
+  (``run.quote_diag_version = 1``).
 - Progres numerik dicetak per pasangan ke ``stderr`` (tanpa teks pengguna) dan ditulis ke
   ``<out>.progress.jsonl`` (satu objek JSON per baris, ``flush`` tiap baris);
   ``run.progress_file`` hanya memuat nama berkas.
@@ -170,6 +185,46 @@ _CLI_GATE_COMPONENTS: tuple[str, ...] = ("J1p", "J2", "J3s", "J4", "J7")
 _CLI_GATE_EVALUATED_STATUSES: frozenset[str] = frozenset({"LULUS", "TIPIS", "GAGAL"})
 _FINGERPRINT_RE = re.compile(r"^[0-9a-fA-F]{8}$")
 
+CANONICAL_SETS: tuple[str, ...] = ("proxy", "synth", "pair", "real")
+DEFAULT_SETS_ARG = ",".join(CANONICAL_SETS)
+MAX_RUN_LABEL_LEN = 80
+QUOTE_DIAG_VERSION = 1
+QUOTE_DIAG_THRESHOLDS: dict[str, float | int] = {
+    "claim_echo_cov": 0.8,
+    "near_partial_ratio": 95,
+    "near_lcs_frac": 0.9,
+    "spliced_blocks": 2,
+    "spliced_matched_frac": 0.8,
+    "paraphrase_tok_cov": 0.6,
+    "paraphrase_lcs_frac": 0.5,
+    "fabricated_tok_cov": 0.3,
+}
+QUOTE_DIAG_PARSE_STATES: tuple[str, ...] = (
+    "ok",
+    "not_json",
+    "missing_fields",
+    "evidence_none",
+    "evidence_id_unknown",
+    "diag_error",
+)
+QUOTE_DIAG_CLASSES: tuple[str, ...] = (
+    "exact",
+    "misattributed",
+    "claim_echo",
+    "near_verbatim",
+    "spliced",
+    "paraphrase",
+    "fabricated",
+    "too_short",
+    "other",
+)
+_CLAIM_TAG_RE = re.compile(r"<claim>\n(.*?)\n</claim>", re.DOTALL)
+_EXCERPT_TAG_RE = re.compile(
+    r'<excerpt id="C(\d+)" pages="[^"]*">\n(.*?)\n</excerpt>',
+    re.DOTALL,
+)
+_VERDICT_RAW_RE = re.compile(r'"verdict"\s*:\s*"([a-z_]+)"')
+
 VerdictLabel = Literal[
     "supported",
     "partially_supported",
@@ -189,6 +244,53 @@ class ThinkNotHonored(RuntimeError):
 
 class RamLow(RuntimeError):
     """RAM fisik tersedia di bawah ambang henti pada ``RAM_RECHECKS`` pengukuran berturut-turut."""
+
+
+def parse_sets(raw: str) -> tuple[frozenset[str], list[str]]:
+    """Urai argumen ``--sets`` menjadi ``(frozenset_pilihan, daftar_kanonik)``."""
+    if not raw or not raw.strip():
+        raise InputError("--sets tidak boleh kosong")
+    parts = [part.strip() for part in raw.split(",")]
+    if any(not part for part in parts):
+        raise InputError("--sets memuat nilai kosong")
+    unknown = [part for part in parts if part not in CANONICAL_SETS]
+    if unknown:
+        raise InputError(f"--sets memuat nilai tidak dikenal: {', '.join(unknown)}")
+    selected = frozenset(parts)
+    canonical = [name for name in CANONICAL_SETS if name in selected]
+    return selected, canonical
+
+
+def validate_run_label(raw: str | None) -> str | None:
+    """Validasi ``--run-label`` (maks. 80 karakter, hanya ASCII cetak)."""
+    if raw is None:
+        return None
+    if len(raw) == 0 or len(raw) > MAX_RUN_LABEL_LEN:
+        raise InputError(f"--run-label harus 1..{MAX_RUN_LABEL_LEN} karakter")
+    if not all(0x20 <= ord(ch) <= 0x7E for ch in raw):
+        raise InputError("--run-label hanya boleh memuat karakter ASCII cetak")
+    return raw
+
+
+def check_dev_only_test_leak(
+    synth_subset: str,
+    items: Sequence[Mapping[str, Any]],
+) -> bool:
+    """True bila pada ``--synth-subset dev-only`` terdapat baris item bersplit ``test``."""
+    if synth_subset != "dev-only":
+        return False
+    return any(row.get("split") == "test" for row in items)
+
+
+def _empty_real_meta() -> dict[str, Any]:
+    """Meta kosong V-real dengan bentuk identik cabang kosong ``prepare_v_real``."""
+    return {
+        "n": 0,
+        "skipped": True,
+        "counts_by_label": {},
+        "failed_ids": [],
+        "status": "skipped",
+    }
 
 
 def read_available_ram_mb() -> int | None:
@@ -650,7 +752,7 @@ def load_synth(path: Path, gold_ids: set[str]) -> list[SynthItem]:
 # ---- pembangun himpunan -----------------------------------------------------------------------
 def split_synth_items(
     items: Sequence[SynthItem],
-    subset: Literal["all", "dev", "test"] = "all",
+    subset: Literal["all", "dev", "test", "dev-only"] = "all",
 ) -> tuple[list[SynthEntry], list[SynthEntry], list[SynthEntry]]:
     """Bagi V-synth menjadi ``dev``/``test`` (genap/ganjil per jenis menurut ``id`` naik).
 
@@ -666,7 +768,7 @@ def split_synth_items(
             split_by_id[item.id] = "dev" if idx % 2 == 0 else "test"
     all_entries = [SynthEntry(item=item, split=split_by_id[item.id]) for item in items]
     test_entries = [entry for entry in all_entries if entry.split == "test"]
-    if subset == "dev":
+    if subset in {"dev", "dev-only"}:
         selected = [entry for entry in all_entries if entry.split == "dev"]
     elif subset == "test":
         selected = list(test_entries)
@@ -1131,6 +1233,7 @@ def compute_cli_gate(
     criteria: Mapping[str, Mapping[str, Any]],
     *,
     invalid_run: bool,
+    partial_run: bool = False,
 ) -> dict[str, Any]:
     """Hitung status syarat sambung CLI tanpa membaca ``J5``."""
     components = {name: str(criteria[name]["status"]) for name in _CLI_GATE_COMPONENTS}
@@ -1146,6 +1249,9 @@ def compute_cli_gate(
         if not_evaluated:
             passed = None
             undetermined_reason = "komponen_tidak_dinilai:" + ",".join(not_evaluated)
+        elif partial_run:
+            passed = None
+            undetermined_reason = "run_parsial"
         else:
             passed = all(
                 components[name] == "LULUS" for name in ("J1p", "J2", "J4", "J7")
@@ -1567,6 +1673,304 @@ def _extract_option_int(payload: Any, key: str) -> int | None:
     return _nonneg_int(options.get(key))
 
 
+def parse_judge_prompt(user_text: str) -> tuple[str, dict[str, str]]:
+    """Urai teks pesan ``user`` dari ``build_judge_messages`` menjadi ``(klaim, peta_potongan)``."""
+    claim_match = _CLAIM_TAG_RE.search(user_text)
+    claim_text = claim_match.group(1) if claim_match is not None else ""
+    excerpts: dict[str, str] = {}
+    for match in _EXCERPT_TAG_RE.finditer(user_text):
+        excerpts[f"C{match.group(1)}"] = match.group(2)
+    return claim_text, excerpts
+
+
+def _extract_user_message(payload: Any) -> str:
+    if not isinstance(payload, dict):
+        return ""
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        return ""
+    for msg in messages:
+        if isinstance(msg, dict) and msg.get("role") == "user":
+            content = msg.get("content")
+            if isinstance(content, str):
+                return content
+    return ""
+
+
+def _extract_response_content(response: Any) -> str | None:
+    if not isinstance(response, dict):
+        return None
+    msg = response.get("message")
+    if isinstance(msg, dict) and isinstance(msg.get("content"), str):
+        return str(msg["content"])
+    choices = response.get("choices")
+    if isinstance(choices, list) and choices:
+        first = choices[0]
+        if isinstance(first, dict):
+            c_msg = first.get("message")
+            if isinstance(c_msg, dict) and isinstance(c_msg.get("content"), str):
+                return str(c_msg["content"])
+    return None
+
+
+def _is_subsequence(needle: Sequence[str], haystack: Sequence[str]) -> bool:
+    it = iter(haystack)
+    return all(tok in it for tok in needle)
+
+
+def _empty_non_ok_quote_diag(
+    parse_state: str,
+    *,
+    json_ok: bool,
+    verdict_raw_any: str | None,
+) -> dict[str, Any]:
+    return {
+        "parse_state": parse_state,
+        "json_ok": json_ok,
+        "verdict_raw_any": verdict_raw_any,
+        "q_words_raw": None,
+        "q_tokens": None,
+        "exact_cited": None,
+        "exact_other": None,
+        "tok_cov": None,
+        "lcs_run": None,
+        "lcs_frac": None,
+        "blocks": None,
+        "matched_frac": None,
+        "in_order": None,
+        "partial_ratio": None,
+        "claim_cov": None,
+        "ellipsis_marker": None,
+        "quote_is_claim": None,
+        "quote_class": None,
+    }
+
+
+def compute_quote_diag(payload: Any, response: Any) -> dict[str, Any]:
+    """Hitung diagnostik kutipan numerik bebas teks untuk satu panggilan penilai ``ok``.
+
+    Fungsi ini hanya mengembalikan angka, boolean, ``None``, dan enum tetap (tidak pernah
+    menyimpan teks klaim, potongan bukti, kutipan, maupun alasan model). Seluruh impor
+    ``difflib``, ``rapidfuzz``, dan ``naskah_lint.analyzers.claim_judge`` dilakukan malas
+    di dalam fungsi agar impor modul skrip tetap ringan dan bebas ``naskah_lint.llm``.
+    """
+    try:
+        raw_content = _extract_response_content(response) or ""
+        verdict_match = _VERDICT_RAW_RE.search(raw_content)
+        verdict_raw_any: str | None = (
+            verdict_match.group(1)
+            if (verdict_match is not None and verdict_match.group(1) in VERDICTS)
+            else None
+        )
+
+        try:
+            data = json.loads(raw_content)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            return _empty_non_ok_quote_diag(
+                "not_json", json_ok=False, verdict_raw_any=verdict_raw_any
+            )
+
+        if not isinstance(data, dict):
+            return _empty_non_ok_quote_diag(
+                "not_json", json_ok=False, verdict_raw_any=verdict_raw_any
+            )
+
+        evidence_id = data.get("evidence_id")
+        quote_raw = data.get("evidence_quote")
+        if not isinstance(evidence_id, str) or not isinstance(quote_raw, str):
+            return _empty_non_ok_quote_diag(
+                "missing_fields", json_ok=True, verdict_raw_any=verdict_raw_any
+            )
+
+        if evidence_id == "none":
+            return _empty_non_ok_quote_diag(
+                "evidence_none", json_ok=True, verdict_raw_any=verdict_raw_any
+            )
+
+        claim_text, excerpts = parse_judge_prompt(_extract_user_message(payload))
+        if evidence_id not in excerpts:
+            return _empty_non_ok_quote_diag(
+                "evidence_id_unknown", json_ok=True, verdict_raw_any=verdict_raw_any
+            )
+
+        import difflib
+
+        from rapidfuzz import fuzz
+
+        from naskah_lint.analyzers.claim_judge import MIN_QUOTE_TOKENS
+        from naskah_lint.textutils import search_tokens
+
+        q_words_raw = len(quote_raw.split())
+        q_toks = search_tokens(quote_raw)
+        q_tokens = len(q_toks)
+        ellipsis_marker = ("..." in quote_raw) or ("\u2026" in quote_raw)
+
+        if q_tokens == 0:
+            return {
+                "parse_state": "ok",
+                "json_ok": True,
+                "verdict_raw_any": verdict_raw_any,
+                "q_words_raw": q_words_raw,
+                "q_tokens": 0,
+                "exact_cited": False,
+                "exact_other": 0,
+                "tok_cov": 0.0,
+                "lcs_run": 0,
+                "lcs_frac": 0.0,
+                "blocks": 0,
+                "matched_frac": 0.0,
+                "in_order": False,
+                "partial_ratio": 0.0,
+                "claim_cov": 0.0,
+                "ellipsis_marker": ellipsis_marker,
+                "quote_is_claim": False,
+                "quote_class": "too_short",
+            }
+
+        q_norm = " ".join(q_toks)
+        c_toks = search_tokens(claim_text)
+        c_norm = " ".join(c_toks)
+        cited_toks = search_tokens(excerpts[evidence_id])
+        cited_norm = " ".join(cited_toks)
+
+        exact_cited = f" {q_norm} " in f" {cited_norm} "
+        exact_other = sum(
+            1
+            for oid, otext in excerpts.items()
+            if oid != evidence_id and f" {q_norm} " in f" {normalize_search_text(otext)} "
+        )
+
+        cited_set = set(cited_toks)
+        tok_cov_raw = sum(1 for tok in q_toks if tok in cited_set) / q_tokens
+
+        matcher = difflib.SequenceMatcher(a=q_toks, b=cited_toks, autojunk=False)
+        real_blocks = [b for b in matcher.get_matching_blocks() if b.size > 0]
+        lcs_run = max((b.size for b in real_blocks), default=0)
+        lcs_frac_raw = lcs_run / q_tokens
+        blocks = sum(1 for b in real_blocks if b.size >= 2)
+        matched_frac_raw = sum(b.size for b in real_blocks) / q_tokens
+        in_order = _is_subsequence(q_toks, cited_toks)
+        partial_ratio_raw = float(fuzz.partial_ratio(q_norm, cited_norm)) if cited_norm else 0.0
+
+        claim_set = set(c_toks)
+        claim_cov_raw = sum(1 for tok in q_toks if tok in claim_set) / q_tokens
+        quote_is_claim = bool(c_norm) and (q_norm in c_norm or c_norm in q_norm)
+
+        if q_tokens < MIN_QUOTE_TOKENS:
+            quote_class = "too_short"
+        elif exact_cited:
+            quote_class = "exact"
+        elif exact_other >= 1:
+            quote_class = "misattributed"
+        elif claim_cov_raw >= QUOTE_DIAG_THRESHOLDS["claim_echo_cov"]:
+            quote_class = "claim_echo"
+        elif (
+            partial_ratio_raw >= QUOTE_DIAG_THRESHOLDS["near_partial_ratio"]
+            or lcs_frac_raw >= QUOTE_DIAG_THRESHOLDS["near_lcs_frac"]
+        ):
+            quote_class = "near_verbatim"
+        elif (
+            blocks >= QUOTE_DIAG_THRESHOLDS["spliced_blocks"]
+            and matched_frac_raw >= QUOTE_DIAG_THRESHOLDS["spliced_matched_frac"]
+        ):
+            quote_class = "spliced"
+        elif (
+            tok_cov_raw >= QUOTE_DIAG_THRESHOLDS["paraphrase_tok_cov"]
+            and lcs_frac_raw < QUOTE_DIAG_THRESHOLDS["paraphrase_lcs_frac"]
+        ):
+            quote_class = "paraphrase"
+        elif tok_cov_raw < QUOTE_DIAG_THRESHOLDS["fabricated_tok_cov"]:
+            quote_class = "fabricated"
+        else:
+            quote_class = "other"
+
+        return {
+            "parse_state": "ok",
+            "json_ok": True,
+            "verdict_raw_any": verdict_raw_any,
+            "q_words_raw": q_words_raw,
+            "q_tokens": q_tokens,
+            "exact_cited": exact_cited,
+            "exact_other": exact_other,
+            "tok_cov": round(tok_cov_raw, 4),
+            "lcs_run": lcs_run,
+            "lcs_frac": round(lcs_frac_raw, 4),
+            "blocks": blocks,
+            "matched_frac": round(matched_frac_raw, 4),
+            "in_order": in_order,
+            "partial_ratio": round(partial_ratio_raw, 2),
+            "claim_cov": round(claim_cov_raw, 4),
+            "ellipsis_marker": ellipsis_marker,
+            "quote_is_claim": quote_is_claim,
+            "quote_class": quote_class,
+        }
+    except Exception:
+        return {"parse_state": "diag_error"}
+
+
+def compute_quote_diag_summary(calls: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Ringkas ``quote_diag`` per ``role|mode|set`` untuk panggilan penilai ``ok``."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for call in calls:
+        if call.get("role") not in {"judge", "judge_gold"}:
+            continue
+        if call.get("outcome") != "ok":
+            continue
+        qd = call.get("quote_diag")
+        if not isinstance(qd, dict):
+            continue
+        key = f"{call['role']}|{call['mode']}|{call['set']}"
+        grouped.setdefault(key, []).append(qd)
+
+    summary: dict[str, dict[str, Any]] = {}
+    for key in sorted(grouped):
+        rows = grouped[key]
+        parse_counts = {state: 0 for state in QUOTE_DIAG_PARSE_STATES}
+        class_counts = {cls_name: 0 for cls_name in QUOTE_DIAG_CLASSES}
+        verdict_counts = {v: 0 for v in VERDICTS}
+        verdict_counts["none"] = 0
+        q_tokens_vals: list[int] = []
+        n_quote_is_claim = 0
+
+        for qd in rows:
+            pstate = qd.get("parse_state")
+            if pstate in parse_counts:
+                parse_counts[pstate] += 1
+            if pstate == "ok":
+                qcls = qd.get("quote_class")
+                if qcls in class_counts:
+                    class_counts[qcls] += 1
+                qtok = qd.get("q_tokens")
+                if isinstance(qtok, int) and not isinstance(qtok, bool):
+                    q_tokens_vals.append(qtok)
+                if qd.get("quote_is_claim") is True:
+                    n_quote_is_claim += 1
+            vraw = qd.get("verdict_raw_any")
+            if isinstance(vraw, str) and vraw in VERDICTS:
+                verdict_counts[vraw] += 1
+            else:
+                verdict_counts["none"] += 1
+
+        n_cited = parse_counts["ok"]
+        exact_share: float | None = (
+            round(class_counts["exact"] / n_cited, 4) if n_cited > 0 else None
+        )
+        q_tokens_median: float | None = (
+            round(float(statistics.median(q_tokens_vals)), 4) if q_tokens_vals else None
+        )
+        summary[key] = {
+            "n_calls_ok": len(rows),
+            "parse_state": parse_counts,
+            "classes": class_counts,
+            "n_cited": n_cited,
+            "exact_share": exact_share,
+            "q_tokens_median": q_tokens_median,
+            "n_quote_is_claim": n_quote_is_claim,
+            "verdict_raw_any": verdict_counts,
+        }
+    return summary
+
+
 class CallRecorder:
     """Perekam angka/kode per panggilan LLM (tanpa menyimpan teks pesan, pikiran, atau respons).
 
@@ -1679,6 +2083,10 @@ class CallRecorder:
         else:
             ctx_pressure = None
 
+        quote_diag: dict[str, Any] | None = None
+        if role in {"judge", "judge_gold"} and outcome == "ok":
+            quote_diag = compute_quote_diag(payload, response)
+
         record: dict[str, Any] = {
             "seq": self._seq,
             "role": role,
@@ -1700,6 +2108,7 @@ class CallRecorder:
             "think_injected": bool(think_injected),
             "has_thinking": has_thinking,
             "load_duration_s": load_duration_s,
+            "quote_diag": quote_diag,
         }
         self.calls.append(record)
         return record
@@ -1745,6 +2154,10 @@ class CallRecorder:
     def load_summary(self) -> dict[str, dict[str, Any]]:
         """Ringkasan durasi load model per ``role|phase``."""
         return compute_load_summary(self.calls)
+
+    def quote_diag_summary(self) -> dict[str, dict[str, Any]]:
+        """Ringkasan diagnostik kutipan per ``role|mode|set``."""
+        return compute_quote_diag_summary(self.calls)
 
     def gateway_summary(self) -> dict[str, dict[str, Any]]:
         """Ringkasan status breaker per peran tanpa menyalin teks ``stopped_reason``."""
@@ -2056,14 +2469,84 @@ def _judge_one(
 
 
 # ---- keluaran terminal (tanpa teks pengguna) --------------------------------------------------
+def _build_sets_summary(
+    *,
+    selected_sets: frozenset[str],
+    proxy_labels: dict[str, VerdictLabel],
+    synth_all: Sequence[SynthEntry],
+    synth_selected: Sequence[SynthEntry],
+    synth_subset: str,
+    pair_meta: dict[str, Any],
+    real_meta: dict[str, Any],
+) -> dict[str, Any]:
+    """Susun ``payload['sets']`` dengan bendera ``in_sets`` untuk tiap himpunan."""
+    proxy_in = "proxy" in selected_sets
+    synth_in = "synth" in selected_sets
+    pair_in = "pair" in selected_sets
+    real_in = "real" in selected_sets
+
+    pair_out = dict(pair_meta)
+    pair_out["in_sets"] = pair_in
+    if not pair_in:
+        pair_out["n"] = 0
+        pair_out["counts_by_label"] = {}
+
+    real_out = dict(real_meta)
+    real_out["in_sets"] = real_in
+    if not real_in:
+        real_out["n"] = 0
+        real_out["counts_by_label"] = {}
+
+    return {
+        "V-proxy": {
+            "in_sets": proxy_in,
+            "n": len(proxy_labels) if proxy_in else 0,
+            "counts_by_label": (
+                dict(sorted(Counter(proxy_labels.values()).items())) if proxy_in else {}
+            ),
+        },
+        "V-synth": {
+            "in_sets": synth_in,
+            "n": len(synth_selected) if synth_in else 0,
+            "total_n": len(synth_all),
+            "subset": synth_subset,
+            "counts_by_label": (
+                dict(sorted(Counter(e.item.label for e in synth_selected).items()))
+                if synth_in
+                else {}
+            ),
+            "counts_by_type": (
+                dict(sorted(Counter(e.item.perturbation_type for e in synth_selected).items()))
+                if synth_in
+                else {}
+            ),
+            "counts_by_split": dict(sorted(Counter(e.split for e in synth_all).items())),
+        },
+        "V-pair": pair_out,
+        "V-real": real_out,
+    }
+
+
 def _print_check_summary(
     gold_items: Sequence[Any],
     proxy_labels: dict[str, VerdictLabel],
     synth_all: Sequence[SynthEntry],
     pair_meta: dict[str, Any],
     real_meta: dict[str, Any],
+    *,
+    canonical_sets: Sequence[str] = CANONICAL_SETS,
+    partial_run: bool = False,
+    run_label: str | None = None,
 ) -> None:
     print("== Pemeriksaan (--check, tanpa LLM) ==")
+    if run_label is not None:
+        print(f"LABEL: {run_label}")
+    print(f"sets={','.join(canonical_sets)} partial_run={partial_run}")
+    if partial_run:
+        print(
+            f"RUN PARSIAL: sets={','.join(canonical_sets)}; "
+            "kriteria hanya informasional, bukan kriteria"
+        )
     proxy_counts = dict(sorted(Counter(proxy_labels.values()).items()))
     print(f"V-proxy: n={len(gold_items)} labels={proxy_counts}")
 
@@ -2093,6 +2576,13 @@ def _print_check_summary(
 def _print_report(payload: dict[str, Any], out_path: Path | None) -> None:
     run = payload["run"]
     print("== Evaluasi Vonis ClaimJudge ==")
+    if run.get("label"):
+        print(f"LABEL: {run['label']}")
+    if run.get("partial_run"):
+        print(
+            f"RUN PARSIAL: sets={','.join(run.get('sets', ()))}; "
+            "kriteria hanya informasional, bukan kriteria"
+        )
     print(
         f"mode={run['mode']} synth_subset={run['synth_subset']} seed={run['seed']} "
         f"temp={run['temperature']} ({run['temperature_source']}) "
@@ -2302,6 +2792,17 @@ def _print_report(payload: dict[str, Any], out_path: Path | None) -> None:
                 )
         print()
 
+    qd_summary = payload.get("quote_diag_summary", {})
+    if qd_summary:
+        print("== Ringkasan Diagnostik Kutipan (tanpa teks) ==")
+        for key, qs in qd_summary.items():
+            print(
+                f"  {key}: ok={qs['n_calls_ok']} cited={qs['n_cited']} "
+                f"exact_share={qs['exact_share']} q_tok_med={qs['q_tokens_median']} "
+                f"quote_is_claim={qs['n_quote_is_claim']} classes={qs['classes']}"
+            )
+        print()
+
     strata = payload["strata"]
     print("== Strata k=1 vs k>=2 (informasional) ==")
     for key in ("k1", "k_ge2"):
@@ -2329,7 +2830,21 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--eval-dir", type=Path, default=DEFAULT_EVAL_DIR)
     parser.add_argument("--index-db", type=Path, default=None)
     parser.add_argument("--mode", choices=("end-to-end", "gold-evidence", "both"), default="both")
-    parser.add_argument("--synth-subset", choices=("all", "dev", "test"), default="all")
+    parser.add_argument(
+        "--synth-subset",
+        choices=("all", "dev", "test", "dev-only"),
+        default="all",
+    )
+    parser.add_argument(
+        "--sets",
+        default=DEFAULT_SETS_ARG,
+        help="himpunan yang dijalankan (dipisah koma: proxy,synth,pair,real)",
+    )
+    parser.add_argument(
+        "--run-label",
+        default=None,
+        help=f"label opsional run (maks. {MAX_RUN_LABEL_LEN} karakter ASCII cetak)",
+    )
     parser.add_argument("--pairs", type=int, default=DEFAULT_PAIRS)
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--judge-model", default=None, help="nama model penilai (WAJIB)")
@@ -2432,6 +2947,14 @@ def main(
         )
         return 2
 
+    try:
+        selected_sets, canonical_sets = parse_sets(args.sets)
+        run_label = validate_run_label(args.run_label)
+    except InputError as exc:
+        print(f"galat: {exc}", file=sys.stderr)
+        return 2
+    partial_run = selected_sets != frozenset(CANONICAL_SETS)
+
     er = _load_eval_retrieval()
     base_dir: Path = args.base_dir if args.base_dir is not None else Path.cwd()
     eval_dir: Path = args.eval_dir
@@ -2461,24 +2984,48 @@ def main(
             pdf_sha_cache[pdf_path] = _sha256_file(pdf_path)
         item_shas[item.id] = pdf_sha_cache[pdf_path]
 
-    synth_all, synth_selected, synth_test = split_synth_items(synth_items, args.synth_subset)
+    synth_all, synth_selected_raw, synth_test = split_synth_items(synth_items, args.synth_subset)
+    synth_selected = synth_selected_raw if "synth" in selected_sets else []
     try:
         pair_entries, pair_meta = build_v_pair(
-            gold.items, cfg.proxy_labels, item_shas, n_pairs=args.pairs, seed=args.seed
+            gold.items,
+            cfg.proxy_labels,
+            item_shas,
+            n_pairs=(args.pairs if "pair" in selected_sets else 0),
+            seed=args.seed,
         )
-        real_entries, real_invalid, real_index, real_meta = prepare_v_real(
-            cfg.real,
-            base_dir,
-            eval_dir,
-            resolver_factory=resolver_factory,
-            index_override=real_index_override,
-        )
+        if "pair" not in selected_sets:
+            pair_entries = []
+        if "real" in selected_sets:
+            real_entries, real_invalid, real_index, real_meta = prepare_v_real(
+                cfg.real,
+                base_dir,
+                eval_dir,
+                resolver_factory=resolver_factory,
+                index_override=real_index_override,
+            )
+        else:
+            real_entries, real_invalid, real_index, real_meta = (
+                [],
+                [],
+                None,
+                _empty_real_meta(),
+            )
     except InputError as exc:
         print(f"galat: {exc}", file=sys.stderr)
         return 2
 
     if args.check:
-        _print_check_summary(gold.items, cfg.proxy_labels, synth_all, pair_meta, real_meta)
+        _print_check_summary(
+            gold.items,
+            cfg.proxy_labels,
+            synth_all,
+            pair_meta,
+            real_meta,
+            canonical_sets=canonical_sets,
+            partial_run=partial_run,
+            run_label=run_label,
+        )
         return 3 if real_invalid else 0
 
     # Impor malas modul LLM/penilai/penerjemah/cache (tidak dieksekusi saat impor atau --check).
@@ -2726,8 +3273,13 @@ def main(
                 run_warnings=run_warnings,
                 proxy_labels=cfg.proxy_labels,
                 synth_all=synth_all,
+                synth_selected=synth_selected,
                 pair_meta=pair_meta,
                 real_meta=real_meta,
+                selected_sets=selected_sets,
+                canonical_sets=canonical_sets,
+                partial_run=partial_run,
+                run_label=run_label,
                 gateway=recorder.gateway_summary(),
                 schedule_effective=schedule_effective,
                 phase_totals=phase_totals,
@@ -2895,8 +3447,9 @@ def main(
             )
 
         # Untuk memastikan J3s_test selalu dihitung bahkan saat --synth-subset dev.
+        # Mode dev-only tidak pernah menambah baris uji tambahan.
         synth_for_e2e = list(synth_selected)
-        if args.synth_subset == "dev":
+        if "synth" in selected_sets and args.synth_subset == "dev":
             extra_test = [
                 e for e in synth_test if e.item.id not in {x.item.id for x in synth_for_e2e}
             ]
@@ -2911,25 +3464,26 @@ def main(
         for mode_name in modes_to_run:
             if mode_name == "end-to-end":
                 e2e_specs: list[_PairSpec] = []
-                for item in gold.items:
-                    doc_id = doc_ids_by_item.get(item.id)
-                    if doc_id is None:
-                        continue
-                    claim_lang = item.pair.split("-")[0]
-                    hint = claim_lang if claim_lang in {"id", "en"} else "auto"
-                    e2e_specs.append(
-                        _PairSpec(
-                            item_id=item.id,
-                            set_name="V-proxy",
-                            claim_text=item.claim,
-                            keys=tuple(item.keys),
-                            lang_hint=hint,
-                            doc_id=doc_id,
-                            source_sha256=item_shas[item.id],
-                            label=cfg.proxy_labels[item.id],
-                            active_retriever=retriever,
+                if "proxy" in selected_sets:
+                    for item in gold.items:
+                        doc_id = doc_ids_by_item.get(item.id)
+                        if doc_id is None:
+                            continue
+                        claim_lang = item.pair.split("-")[0]
+                        hint = claim_lang if claim_lang in {"id", "en"} else "auto"
+                        e2e_specs.append(
+                            _PairSpec(
+                                item_id=item.id,
+                                set_name="V-proxy",
+                                claim_text=item.claim,
+                                keys=tuple(item.keys),
+                                lang_hint=hint,
+                                doc_id=doc_id,
+                                source_sha256=item_shas[item.id],
+                                label=cfg.proxy_labels[item.id],
+                                active_retriever=retriever,
+                            )
                         )
-                    )
                 for entry in synth_selected:
                     base_item = gold_by_id[entry.item.base_id]
                     doc_id = doc_ids_by_item.get(base_item.id)
@@ -3177,24 +3731,25 @@ def main(
                 gold_tasks: list[
                     tuple[str, str, int, Any, str, str, str, str | None, str | None, bool]
                 ] = []
-                for item in gold.items:
-                    doc_id = doc_ids_by_item.get(item.id)
-                    if doc_id is None:
-                        continue
-                    gold_tasks.append(
-                        (
-                            item.id,
-                            "V-proxy",
-                            doc_id,
-                            item,
-                            item.claim,
-                            item_shas[item.id],
-                            cfg.proxy_labels[item.id],
-                            None,
-                            None,
-                            False,
+                if "proxy" in selected_sets:
+                    for item in gold.items:
+                        doc_id = doc_ids_by_item.get(item.id)
+                        if doc_id is None:
+                            continue
+                        gold_tasks.append(
+                            (
+                                item.id,
+                                "V-proxy",
+                                doc_id,
+                                item,
+                                item.claim,
+                                item_shas[item.id],
+                                cfg.proxy_labels[item.id],
+                                None,
+                                None,
+                                False,
+                            )
                         )
-                    )
                 for entry in synth_selected:
                     base_item = gold_by_id[entry.item.base_id]
                     doc_id = doc_ids_by_item.get(base_item.id)
@@ -3404,6 +3959,15 @@ def main(
                 row["load_duration_s"] = pair_load
                 row["duration_excl_load_s"] = pair_excl
 
+        if (
+            check_dev_only_test_leak(
+                args.synth_subset,
+                e2e_items + e2e_extra_test_rows + gold_ev_items + gold_extra_test_rows,
+            )
+            and "dev_only_test_leak" not in invalid_reasons
+        ):
+            invalid_reasons.append("dev_only_test_leak")
+
         e2e_synth_rows = [r for r in e2e_items if r["set"] == "V-synth"]
         e2e_synth_test_rows = [
             r for r in e2e_synth_rows if r["id"] in test_ids
@@ -3413,10 +3977,11 @@ def main(
             compute_j5_variants(e2e_items, recorder.calls, calls_recorded=calls_recorded)
         )
         j5_result = annotate_j5(j5_result)
+        is_dev_synth = "synth" in selected_sets and args.synth_subset in {"dev", "dev-only"}
         criteria: dict[str, Any] = {
             "J1p": eval_j1p(e2e_items),
             "J2": eval_j2(judge_e2e.stats),
-            "J3s": eval_j3s(e2e_synth_rows, is_dev_subset=(args.synth_subset == "dev")),
+            "J3s": eval_j3s(e2e_synth_rows, is_dev_subset=is_dev_synth),
             "J3s_test": eval_j3s(e2e_synth_test_rows),
             "J4": eval_j4(e2e_items),
             "J5": j5_result,
@@ -3436,26 +4001,15 @@ def main(
             k1_map["gold-evidence"] = compute_k1_summary(gold_valid_items)
             trunc_map["gold-evidence"] = compute_truncation_summary(gold_valid_items)
 
-        sets_summary: dict[str, Any] = {
-            "V-proxy": {
-                "n": len(gold.items),
-                "counts_by_label": dict(sorted(Counter(cfg.proxy_labels.values()).items())),
-            },
-            "V-synth": {
-                "n": len(synth_selected),
-                "total_n": len(synth_all),
-                "subset": args.synth_subset,
-                "counts_by_label": dict(
-                    sorted(Counter(e.item.label for e in synth_selected).items())
-                ),
-                "counts_by_type": dict(
-                    sorted(Counter(e.item.perturbation_type for e in synth_selected).items())
-                ),
-                "counts_by_split": dict(sorted(Counter(e.split for e in synth_all).items())),
-            },
-            "V-pair": pair_meta,
-            "V-real": real_meta,
-        }
+        sets_summary = _build_sets_summary(
+            selected_sets=selected_sets,
+            proxy_labels=cfg.proxy_labels,
+            synth_all=synth_all,
+            synth_selected=synth_selected,
+            synth_subset=args.synth_subset,
+            pair_meta=pair_meta,
+            real_meta=real_meta,
+        )
 
         think_injected_any = any(
             c["role"] in {"judge", "judge_gold"} and c.get("think_injected") is True
@@ -3483,6 +4037,11 @@ def main(
                 "judge_prompt_version": JUDGE_PROMPT_VERSION,
                 "translator_prompt_version": TRANSLATOR_PROMPT_VERSION,
                 "synth_subset": args.synth_subset,
+                "sets": canonical_sets,
+                "partial_run": partial_run,
+                "label": run_label,
+                "quote_diag_version": QUOTE_DIAG_VERSION,
+                "quote_diag_thresholds": dict(QUOTE_DIAG_THRESHOLDS),
                 "llm_timeout_s": args.llm_timeout,
                 "llm_timeout_is_default": llm_timeout_is_default,
                 "llm_max_failures": llm_max_failures,
@@ -3507,7 +4066,11 @@ def main(
             "info": {
                 "findings_without_evidence": compute_findings_without_evidence(e2e_items),
                 "v_pair_unsupported": compute_v_pair_unsupported(e2e_items),
-                "cli_gate": compute_cli_gate(criteria, invalid_run=bool(invalid_reasons)),
+                "cli_gate": compute_cli_gate(
+                    criteria,
+                    invalid_run=bool(invalid_reasons),
+                    partial_run=partial_run,
+                ),
             },
             "k1": k1_map,
             "truncation": trunc_map,
@@ -3519,6 +4082,7 @@ def main(
             },
             "unload": unload_info,
             "load_summary": recorder.load_summary(),
+            "quote_diag_summary": recorder.quote_diag_summary(),
             "llm_calls": recorder.calls,
             "llm_summary": recorder.summarize(),
             "gateway": recorder.gateway_summary(),
@@ -3587,6 +4151,11 @@ def _build_empty_invalid_payload(
     pair_meta: dict[str, Any],
     real_meta: dict[str, Any],
     gateway: dict[str, dict[str, Any]],
+    synth_selected: Sequence[SynthEntry] = (),
+    selected_sets: frozenset[str] = frozenset(CANONICAL_SETS),
+    canonical_sets: Sequence[str] = CANONICAL_SETS,
+    partial_run: bool = False,
+    run_label: str | None = None,
     schedule_effective: str = "interleaved",
     phase_totals: dict[str, float | None] | None = None,
     unload_info: dict[str, Any] | None = None,
@@ -3621,6 +4190,15 @@ def _build_empty_invalid_payload(
         "outcome": "skipped_interleaved",
         "duration_s": None,
     }
+    sets_summary = _build_sets_summary(
+        selected_sets=selected_sets,
+        proxy_labels=proxy_labels,
+        synth_all=synth_all,
+        synth_selected=synth_selected,
+        synth_subset=args.synth_subset,
+        pair_meta=pair_meta,
+        real_meta=real_meta,
+    )
     return {
         "schema_version": SCHEMA_VERSION,
         "invalid_run": True,
@@ -3643,6 +4221,11 @@ def _build_empty_invalid_payload(
             "judge_prompt_version": judge_prompt_version,
             "translator_prompt_version": translator_prompt_version,
             "synth_subset": args.synth_subset,
+            "sets": list(canonical_sets),
+            "partial_run": partial_run,
+            "label": run_label,
+            "quote_diag_version": QUOTE_DIAG_VERSION,
+            "quote_diag_thresholds": dict(QUOTE_DIAG_THRESHOLDS),
             "llm_timeout_s": args.llm_timeout,
             "llm_timeout_is_default": llm_timeout_is_default,
             "llm_max_failures": llm_max_failures,
@@ -3656,21 +4239,17 @@ def _build_empty_invalid_payload(
             },
             "hashes": hashes,
         },
-        "sets": {
-            "V-proxy": {
-                "n": len(proxy_labels),
-                "counts_by_label": dict(sorted(Counter(proxy_labels.values()).items())),
-            },
-            "V-synth": {"n": len(synth_all)},
-            "V-pair": pair_meta,
-            "V-real": real_meta,
-        },
+        "sets": sets_summary,
         "items": [],
         "criteria": criteria_empty,
         "info": {
             "findings_without_evidence": compute_findings_without_evidence([]),
             "v_pair_unsupported": compute_v_pair_unsupported([]),
-            "cli_gate": compute_cli_gate(criteria_empty, invalid_run=True),
+            "cli_gate": compute_cli_gate(
+                criteria_empty,
+                invalid_run=True,
+                partial_run=partial_run,
+            ),
         },
         "k1": {},
         "truncation": {},
@@ -3678,6 +4257,7 @@ def _build_empty_invalid_payload(
         "stats": {"judge_e2e": {}, "judge_gold": {}, "translator": {}},
         "unload": resolved_unload,
         "load_summary": {},
+        "quote_diag_summary": {},
         "llm_calls": [],
         "llm_summary": {},
         "gateway": gateway,

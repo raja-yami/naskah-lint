@@ -1,4 +1,4 @@
-"""Tes scripts/eval_verdict.py (E1-E57, D1-D9; klien/transport palsu & berkas sintetis, tanpa jaringan)."""
+"""Tes scripts/eval_verdict.py (E1-E57, D1-D9, F1-F14; klien/transport palsu & berkas sintetis, tanpa jaringan)."""
 
 from __future__ import annotations
 
@@ -4518,6 +4518,1121 @@ def test_d9_import_guard_paket_d_symbols_no_llm() -> None:
         "assert m.MAX_RAM_MB == 65536;"
         "g = m.RamGuard(0, 0);"
         "assert g.enabled is False;"
+        "print('ok')"
+    )
+    res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+    assert res.returncode == 0, res.stdout + res.stderr
+
+
+# ---- Helper & Tes Paket F (--sets, dev-only, --run-label, quote_diag) -------------------------
+def _make_custom_ollama_transport(
+    judge_content_fn: Any,
+    *,
+    models: tuple[str, ...] = ("granite4.2:3b", "llama3.2:3b"),
+    load_duration_ns: int | None = 500_000_000,
+    judge_thinking_text: str | None = None,
+) -> tuple[httpx.MockTransport, list[dict[str, Any]]]:
+    """Transport mock Ollama yang memungkinkan konten JSON balasan penilai diatur per panggilan."""
+    requests_log: list[dict[str, Any]] = []
+    judge_idx = 0
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal judge_idx
+        path = request.url.path
+        body: dict[str, Any] | None = (
+            json.loads(request.content.decode("utf-8")) if request.content else None
+        )
+        role_hint = ""
+        if path == "/api/chat" and isinstance(body, dict):
+            msgs = body.get("messages") or []
+            sys_txt = msgs[0].get("content", "") if msgs and isinstance(msgs[0], dict) else ""
+            role_hint = "translator" if "search query" in sys_txt else "judge"
+        requests_log.append({"path": path, "role_hint": role_hint, "body": body})
+
+        if path == "/api/tags":
+            return httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {"name": m, "digest": f"abc{idx:012d}"} for idx, m in enumerate(models)
+                    ]
+                },
+            )
+        if path == "/api/generate":
+            return httpx.Response(200, json={"done": True, "done_reason": "unload"})
+        if path == "/api/chat":
+            if role_hint == "translator":
+                msgs = (body or {}).get("messages") or []
+                sys_txt = msgs[0].get("content", "") if msgs and isinstance(msgs[0], dict) else ""
+                if "in English" in sys_txt:
+                    content = json.dumps(
+                        {"query": "anaerobic fermentation yeast biomass bioethanol efficiency"}
+                    )
+                else:
+                    content = json.dumps(
+                        {"query": "fermentasi anaerobik ragi biomassa bioetanol efisiensi"}
+                    )
+                resp: dict[str, Any] = {
+                    "message": {"content": content},
+                    "prompt_eval_count": 50,
+                    "eval_count": 12,
+                    "done_reason": "stop",
+                }
+                if load_duration_ns is not None:
+                    resp["load_duration"] = load_duration_ns
+                return httpx.Response(200, json=resp)
+
+            judge_idx += 1
+            msgs = (body or {}).get("messages") or []
+            user_txt = ""
+            for m in msgs:
+                if isinstance(m, dict) and m.get("role") == "user":
+                    user_txt = str(m.get("content", ""))
+                    break
+            raw_content = judge_content_fn(judge_idx, user_txt)
+            msg_obj: dict[str, Any] = {"content": raw_content}
+            if judge_thinking_text is not None:
+                msg_obj["thinking"] = judge_thinking_text
+            resp = {
+                "message": msg_obj,
+                "prompt_eval_count": 120,
+                "eval_count": 25,
+                "done_reason": "stop",
+            }
+            if load_duration_ns is not None:
+                resp["load_duration"] = load_duration_ns
+            return httpx.Response(200, json=resp)
+        return httpx.Response(404, json={"error": "not found"})
+
+    return httpx.MockTransport(_handler), requests_log
+
+
+def _make_payload_from_user(user_text: str) -> dict[str, Any]:
+    return {
+        "messages": [{"role": "system", "content": "sys"}, {"role": "user", "content": user_text}]
+    }
+
+
+def _make_ollama_response(content: str) -> dict[str, Any]:
+    return {"message": {"content": content}}
+
+
+def _make_v_real_fixture(
+    tmp_path: Path,
+) -> tuple[dict[str, Any], RefsIndex, Any]:
+    """Siapkan naskah Markdown V-real, indeks PDF, dan resolver palsu untuk tes integrasi."""
+    md_path = tmp_path / "real_draft.md"
+    sentence = "Hasil menunjukkan peningkatan signifikan pada efisiensi (Gamma, 2022)."
+    md_path.write_text(
+        f"# Pendahuluan\n\n{sentence}\n\n## Daftar Pustaka\n\nGamma, G. 2022. Judul Gamma.\n",
+        encoding="utf-8",
+    )
+    refs_dir = tmp_path / "real_refs"
+    write_text_pdf(
+        refs_dir / "gamma-2022.pdf",
+        [
+            [
+                "Peningkatan efisiensi diamati pada penelitian gamma yang dilakukan secara "
+                "terkontrol di laboratorium dengan sampel berulang."
+            ]
+        ],
+    )
+    from naskah_lint.analyzers._common import cited_sentences
+    from naskah_lint.pipeline import select_parser
+
+    doc = select_parser(md_path).parse(md_path, "auto")
+    sents = cited_sentences(doc, footnote_fallback=True)
+    assert len(sents) == 1
+    sent = sents[0]
+    fp = hashlib.sha1(sent.text.encode("utf-8")).hexdigest()[:8]
+
+    idx = RefsIndex(tmp_path / "real_idx.sqlite")
+    RefsIndexer(idx).sync(refs_dir)
+    docs = idx.list_docs()
+    assert len(docs) == 1
+    doc_row = docs[0]
+
+    class _SimpleResolver:
+        def resolve(self, entry: Any) -> Resolution:
+            return Resolution(
+                key=entry.citation_key or "",
+                method="filename",
+                status="resolved",
+                doc_id=doc_row.doc_id,
+                path=doc_row.path,
+                doc_status=doc_row.status,
+            )
+
+        def resolve_key(self, key: str) -> Resolution:
+            return Resolution(
+                key=key,
+                method="filename",
+                status="resolved",
+                doc_id=doc_row.doc_id,
+                path=doc_row.path,
+                doc_status=doc_row.status,
+            )
+
+    real_block = {
+        "manuscript": str(md_path),
+        "refs_dir": str(refs_dir),
+        "items": [
+            {
+                "id": "r_real_1",
+                "paragraph_index": sent.paragraph.index,
+                "char_start": sent.start,
+                "fingerprint": fp,
+                "key_ordinal": 1,
+                "label": "supported",
+            }
+        ],
+    }
+    return real_block, idx, lambda _i, _r: _SimpleResolver()
+
+
+def test_f1_prompt_parser_parity() -> None:
+    from naskah_lint.analyzers.claim_judge import build_judge_messages
+    from naskah_lint.textutils import normalize_ws
+
+    claim = "Suhu tinggi meningkatkan   laju reaksi secara signifikan pada katalis logam."
+    excerpts_in = [
+        ("Potongan pertama tentang suhu  tinggi dan laju reaksi.", 1, 1),
+        ("Potongan kedua mengenai hasil percobaan selama tiga hari.", 2, 3),
+        ("Potongan ketiga tanpa informasi nomor halaman.", None, None),
+    ]
+    _, user_msg = build_judge_messages(claim, excerpts_in)
+    parsed_claim, parsed_excerpts = ev.parse_judge_prompt(user_msg)
+    assert normalize_ws(parsed_claim) == normalize_ws(claim)
+    assert list(parsed_excerpts.keys()) == ["C1", "C2", "C3"]
+    for idx, (raw_text, _, _) in enumerate(excerpts_in, start=1):
+        assert normalize_ws(parsed_excerpts[f"C{idx}"]) == normalize_ws(raw_text)
+
+
+def test_f2_quote_classes_and_parse_states() -> None:
+    from naskah_lint.analyzers.claim_judge import build_judge_messages
+
+    claim = "Fermentasi ragi menghasilkan bioetanol tinggi pada suhu ruang terkendali setiap hari"
+    c1 = (
+        "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu "
+        "nu xi omicron pi rho sigma tau upsilon phi chi psi omega "
+        "katalis hijau bekerja stabil sepanjang siklus produksi bahan bakar nabati modern"
+    )
+    c2 = "potongan kedua memuat kalimat unik tentang pengujian tekanan tinggi di reaktor baja"
+    _, user_msg = build_judge_messages(claim, [(c1, 1, 1), (c2, 2, 2)])
+    payload = _make_payload_from_user(user_msg)
+
+    def _diag(eid: str, quote: str, verdict: str = "supported") -> dict[str, Any]:
+        return ev.compute_quote_diag(
+            payload,
+            _make_ollama_response(
+                json.dumps(
+                    {
+                        "verdict": verdict,
+                        "evidence_id": eid,
+                        "evidence_quote": quote,
+                        "issue_type": "none",
+                        "reason": "ok",
+                    }
+                )
+            ),
+        )
+
+    # Kontrol exact (bukan bagian klaim) -> quote_is_claim False.
+    d_exact = _diag("C1", "katalis hijau bekerja stabil sepanjang siklus produksi bahan bakar")
+    assert d_exact["parse_state"] == "ok"
+    assert d_exact["exact_cited"] is True
+    assert d_exact["quote_is_claim"] is False
+    assert d_exact["quote_class"] == "exact"
+
+    # Verbatim di potongan DAN sekaligus bagian dari klaim -> prioritas quote_class tetap exact.
+    overlap = "fermentasi ragi menghasilkan bioetanol tinggi pada suhu ruang"
+    _, overlap_user = build_judge_messages(
+        f"Laporan menyatakan {overlap} secara konsisten.",
+        [(f"Hasil awal: {overlap} dalam pengujian panjang.", 1, 1)],
+    )
+    d_exact_and_claim = ev.compute_quote_diag(
+        _make_payload_from_user(overlap_user),
+        _make_ollama_response(
+            json.dumps(
+                {
+                    "verdict": "supported",
+                    "evidence_id": "C1",
+                    "evidence_quote": overlap,
+                    "issue_type": "none",
+                    "reason": "ok",
+                }
+            )
+        ),
+    )
+    assert d_exact_and_claim["exact_cited"] is True
+    assert d_exact_and_claim["quote_is_claim"] is True
+    assert d_exact_and_claim["quote_class"] == "exact"
+
+    # misattributed (ada verbatim di C2, bukan C1)
+    d_mis = _diag("C1", "kalimat unik tentang pengujian tekanan tinggi di reaktor baja")
+    assert d_mis["exact_cited"] is False
+    assert d_mis["exact_other"] == 1
+    assert d_mis["quote_class"] == "misattributed"
+
+    # claim_echo (claim_cov >= 0.8, tidak exact di potongan mana pun)
+    d_echo = _diag(
+        "C1",
+        "fermentasi ragi menghasilkan bioetanol tinggi pada suhu ruang terkendali ekstra",
+    )
+    assert d_echo["claim_cov"] >= 0.8
+    assert d_echo["quote_class"] == "claim_echo"
+
+    # near_verbatim (satu token berubah dalam kutipan 12 token)
+    d_near = _diag(
+        "C1",
+        "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda berubah",
+    )
+    assert d_near["q_tokens"] == 12
+    assert d_near["exact_cited"] is False
+    assert d_near["quote_class"] == "near_verbatim"
+
+    # spliced (dua segmen berurutan dipisah "..." dengan celah panjang di potongan)
+    d_spliced = _diag(
+        "C1",
+        "alpha beta gamma delta ... katalis hijau bekerja stabil sepanjang",
+    )
+    assert d_spliced["ellipsis_marker"] is True
+    assert d_spliced["blocks"] >= 2
+    assert d_spliced["matched_frac"] >= 0.8
+    assert d_spliced["quote_class"] == "spliced"
+
+    # paraphrase (tok_cov >= 0.6 dan lcs_frac < 0.5; matched_frac < 0.8)
+    d_para = _diag(
+        "C1",
+        "alpha beta jeda gamma ruang delta lain epsilon zeta eta theta",
+    )
+    assert d_para["tok_cov"] >= 0.6
+    assert d_para["lcs_frac"] < 0.5
+    assert d_para["quote_class"] == "paraphrase"
+
+    # fabricated (tok_cov < 0.3)
+    d_fab = _diag("C1", "kata asing satu dua tiga empat lima enam tujuh delapan")
+    assert d_fab["tok_cov"] < 0.3
+    assert d_fab["quote_class"] == "fabricated"
+
+    # too_short (< MIN_QUOTE_TOKENS)
+    d_short = _diag("C1", "alpha beta gamma")
+    assert d_short["quote_class"] == "too_short"
+
+    # parse_state non-ok
+    d_not_json = ev.compute_quote_diag(payload, _make_ollama_response("{not valid json"))
+    assert d_not_json["parse_state"] == "not_json"
+    assert d_not_json["json_ok"] is False
+    assert d_not_json["quote_class"] is None
+
+    d_missing = ev.compute_quote_diag(
+        payload,
+        _make_ollama_response(json.dumps({"verdict": "supported"})),
+    )
+    assert d_missing["parse_state"] == "missing_fields"
+    assert d_missing["json_ok"] is True
+
+    d_none = ev.compute_quote_diag(
+        payload,
+        _make_ollama_response(
+            json.dumps({"verdict": "unsupported", "evidence_id": "none", "evidence_quote": ""})
+        ),
+    )
+    assert d_none["parse_state"] == "evidence_none"
+
+    d_unk = ev.compute_quote_diag(
+        payload,
+        _make_ollama_response(
+            json.dumps(
+                {
+                    "verdict": "supported",
+                    "evidence_id": "C9",
+                    "evidence_quote": "alpha beta gamma delta epsilon zeta",
+                }
+            )
+        ),
+    )
+    assert d_unk["parse_state"] == "evidence_id_unknown"
+
+    # Format OpenAI-compatible choices[0].message.content
+    d_openai = ev.compute_quote_diag(
+        payload,
+        {
+            "choices": [
+                {
+                    "message": {
+                        "content": json.dumps(
+                            {
+                                "verdict": "supported",
+                                "evidence_id": "C1",
+                                "evidence_quote": "alpha beta gamma delta epsilon zeta",
+                            }
+                        )
+                    }
+                }
+            ]
+        },
+    )
+    assert d_openai["parse_state"] == "ok"
+    assert d_openai["quote_class"] == "exact"
+
+
+@pytest.mark.parametrize(
+    ("excerpt_text", "quote_text", "expect_ellipsis", "expect_zero_tokens"),
+    [
+        ("alpha beta gamma delta epsilon zeta", "", False, True),
+        ("alpha beta gamma delta epsilon zeta", "...", True, True),
+        ("alpha beta gamma delta epsilon zeta", "--", False, True),
+        ("", "", False, True),
+        ("", "alpha beta gamma delta epsilon zeta", False, False),
+    ],
+)
+def test_f2b_zero_q_tokens_and_empty_excerpt(
+    excerpt_text: str,
+    quote_text: str,
+    expect_ellipsis: bool,
+    expect_zero_tokens: bool,
+) -> None:
+    user_msg = f'<claim>\nKlaim uji singkat.\n</claim>\n<excerpt id="C1" pages="1">\n{excerpt_text}\n</excerpt>'
+    resp = _make_ollama_response(
+        json.dumps(
+            {
+                "verdict": "supported",
+                "evidence_id": "C1",
+                "evidence_quote": quote_text,
+                "issue_type": "none",
+                "reason": "ok",
+            }
+        )
+    )
+    qd = ev.compute_quote_diag(_make_payload_from_user(user_msg), resp)
+    assert qd["parse_state"] == "ok"
+    assert qd["ellipsis_marker"] is expect_ellipsis
+    if expect_zero_tokens:
+        assert qd["q_tokens"] == 0
+        assert qd["tok_cov"] == 0.0
+        assert qd["lcs_run"] == 0
+        assert qd["lcs_frac"] == 0.0
+        assert qd["blocks"] == 0
+        assert qd["matched_frac"] == 0.0
+        assert qd["in_order"] is False
+        assert qd["partial_ratio"] == 0.0
+        assert qd["claim_cov"] == 0.0
+        assert qd["exact_cited"] is False
+        assert qd["exact_other"] == 0
+        assert qd["quote_is_claim"] is False
+        assert qd["quote_class"] == "too_short"
+    else:
+        assert qd["q_tokens"] == 6
+        assert qd["tok_cov"] == 0.0
+        assert qd["partial_ratio"] == 0.0
+        assert qd["quote_class"] == "fabricated"
+
+
+def test_f3_verdict_raw_any_truncated_and_invalid() -> None:
+    payload = _make_payload_from_user(
+        '<claim>\nc\n</claim>\n<excerpt id="C1" pages="1">\ne\n</excerpt>'
+    )
+    for verdict in ev.VERDICTS:
+        truncated = f'{{"verdict": "{verdict}", "evidence_id": "C1", "evidence_quote": "abc'
+        qd = ev.compute_quote_diag(payload, _make_ollama_response(truncated))
+        assert qd["parse_state"] == "not_json"
+        assert qd["json_ok"] is False
+        assert qd["verdict_raw_any"] == verdict
+
+    bad = '{"verdict": "maybe_supported", "evidence_id": "C1", "evidence_quote": "abc'
+    qd_bad = ev.compute_quote_diag(payload, _make_ollama_response(bad))
+    assert qd_bad["parse_state"] == "not_json"
+    assert qd_bad["verdict_raw_any"] is None
+
+
+def test_f4_quote_diag_privacy_no_sentinel(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    s_claim = "SENTINEL_F4_CLAIM_701"
+    s_excerpt = "SENTINEL_F4_EXCERPT_702"
+    s_quote = "SENTINEL_F4_QUOTE_703"
+    s_note = "SENTINEL_F4_NOTE_704"
+    s_think = "SENTINEL_F4_THINK_705"
+
+    # Uji murni compute_quote_diag dengan sentinel
+    user_msg = (
+        f"<claim>\n{s_claim} klaim rahasia panjang.\n</claim>\n"
+        f'<excerpt id="C1" pages="1">\n{s_excerpt} {s_quote} satu dua tiga empat lima.\n</excerpt>'
+    )
+    qd = ev.compute_quote_diag(
+        _make_payload_from_user(user_msg),
+        _make_ollama_response(
+            json.dumps(
+                {
+                    "verdict": "supported",
+                    "evidence_id": "C1",
+                    "evidence_quote": f"{s_quote} satu dua tiga empat lima",
+                    "issue_type": "none",
+                    "reason": "SENTINEL_F4_REASON_706",
+                }
+            )
+        ),
+    )
+    allowed_enums = set(ev.QUOTE_DIAG_PARSE_STATES) | set(ev.QUOTE_DIAG_CLASSES) | set(ev.VERDICTS)
+    for val in qd.values():
+        assert val is None or isinstance(val, (bool, int, float)) or val in allowed_enums
+    qd_dump = json.dumps(qd)
+    for sentinel in (s_claim, s_excerpt, s_quote, "SENTINEL_F4_REASON_706"):
+        assert sentinel not in qd_dump
+
+    # Uji integrasi penuh lewat main()
+    base, gold_path, _, cfg_path = _make_gold_env(
+        tmp_path, claim_sentinel=s_claim, note_sentinel=s_note
+    )
+    out = tmp_path / "f4.json"
+    transport, _ = _make_custom_ollama_transport(
+        lambda _i, _u: json.dumps(
+            {
+                "verdict": "supported",
+                "evidence_id": "C1",
+                "evidence_quote": f"{s_quote} satu dua tiga empat lima",
+                "issue_type": "none",
+                "reason": "SENTINEL_F4_REASON_706",
+            }
+        ),
+        judge_thinking_text=s_think,
+    )
+    code = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev"),
+            "--mode",
+            "end-to-end",
+            "--judge-model",
+            "granite4.2:3b",
+            "--translator-model",
+            "llama3.2:3b",
+            "--pairs",
+            "2",
+            "--out",
+            str(out),
+        ],
+        transport=transport,
+        ram_probe=lambda: 2048,
+    )
+    assert code == 0
+    captured = capsys.readouterr()
+    raw_json = out.read_text(encoding="utf-8")
+    raw_progress = out.with_name(out.stem + ".progress.jsonl").read_text(encoding="utf-8")
+    for sentinel in (s_claim, s_excerpt, s_quote, s_note, s_think, "SENTINEL_F4_REASON_706"):
+        assert sentinel not in raw_json
+        assert sentinel not in raw_progress
+        assert sentinel not in captured.out
+        assert sentinel not in captured.err
+
+
+def test_f5_gateway_quote_diag_integration(tmp_path: Path) -> None:
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+    out = tmp_path / "f5.json"
+
+    def _responder(idx: int, _u: str) -> str:
+        if idx % 2 == 1:
+            return json.dumps(
+                {
+                    "verdict": "supported",
+                    "evidence_id": "C1",
+                    "evidence_quote": "fermentasi anaerobik oleh ragi mengubah biomassa menjadi",
+                    "issue_type": "none",
+                    "reason": "ok",
+                }
+            )
+        return json.dumps(
+            {
+                "verdict": "unsupported",
+                "evidence_id": "none",
+                "evidence_quote": "",
+                "issue_type": "none",
+                "reason": "none",
+            }
+        )
+
+    transport, _ = _make_custom_ollama_transport(_responder)
+    code = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev"),
+            "--mode",
+            "both",
+            "--judge-model",
+            "granite4.2:3b",
+            "--translator-model",
+            "llama3.2:3b",
+            "--pairs",
+            "2",
+            "--out",
+            str(out),
+        ],
+        transport=transport,
+        ram_probe=lambda: 2048,
+    )
+    assert code == 0
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["run"]["quote_diag_version"] == 1
+    assert data["run"]["quote_diag_thresholds"] == ev.QUOTE_DIAG_THRESHOLDS
+
+    calls = data["llm_calls"]
+    judge_ok = [c for c in calls if c["role"] in {"judge", "judge_gold"} and c["outcome"] == "ok"]
+    trans_calls = [c for c in calls if c["role"] == "translator"]
+    assert judge_ok
+    assert trans_calls
+    assert all(isinstance(c["quote_diag"], dict) for c in judge_ok)
+    assert all(c["quote_diag"] is None for c in trans_calls)
+
+    qd_summary = data["quote_diag_summary"]
+    assert qd_summary
+    for key, s in qd_summary.items():
+        role, mode, set_name = key.split("|")
+        matching = [
+            c for c in judge_ok if c["role"] == role and c["mode"] == mode and c["set"] == set_name
+        ]
+        assert s["n_calls_ok"] == len(matching)
+        assert sum(s["classes"].values()) == s["n_cited"]
+        expected_qic = sum(1 for c in matching if c["quote_diag"].get("quote_is_claim") is True)
+        assert s["n_quote_is_claim"] == expected_qic
+
+
+def test_f6_sets_parsing_validation_and_default(tmp_path: Path) -> None:
+    for bad in ("", "   ", "proxy,", ",synth", "unknown", "proxy,bogus"):
+        with pytest.raises(ev.InputError):
+            ev.parse_sets(bad)
+
+    sel, canon = ev.parse_sets("real, synth, real, proxy")
+    assert sel == frozenset({"proxy", "synth", "real"})
+    assert canon == ["proxy", "synth", "real"]
+
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+    out_def = tmp_path / "f6_def.json"
+    out_exp = tmp_path / "f6_exp.json"
+    t1, _ = _make_ollama_mock_transport()
+    t2, _ = _make_ollama_mock_transport()
+    common = [
+        "--gold",
+        str(gold_path),
+        "--config",
+        str(cfg_path),
+        "--base-dir",
+        str(base),
+        "--mode",
+        "end-to-end",
+        "--judge-model",
+        "granite4.2:3b",
+        "--translator-model",
+        "llama3.2:3b",
+        "--pairs",
+        "2",
+    ]
+    assert (
+        ev.main(
+            [*common, "--eval-dir", str(tmp_path / "e1"), "--out", str(out_def)],
+            transport=t1,
+            ram_probe=lambda: 2048,
+        )
+        == 0
+    )
+    assert (
+        ev.main(
+            [
+                *common,
+                "--sets",
+                "real,pair,synth,proxy",
+                "--eval-dir",
+                str(tmp_path / "e2"),
+                "--out",
+                str(out_exp),
+            ],
+            transport=t2,
+            ram_probe=lambda: 2048,
+        )
+        == 0
+    )
+    d1 = json.loads(out_def.read_text(encoding="utf-8"))
+    d2 = json.loads(out_exp.read_text(encoding="utf-8"))
+    assert d1["run"]["partial_run"] is False
+    assert d1["run"]["sets"] == ["proxy", "synth", "pair", "real"]
+    assert d2["run"]["partial_run"] is False
+    assert d2["run"]["sets"] == ["proxy", "synth", "pair", "real"]
+    assert len(d1["items"]) == len(d2["items"])
+
+    # Kode keluar 2 untuk --sets invalid lewat CLI
+    code_bad = ev.main(
+        [
+            *common,
+            "--sets",
+            "invalid_set",
+            "--eval-dir",
+            str(tmp_path / "e3"),
+            "--out",
+            str(tmp_path / "bad.json"),
+        ],
+        transport=_make_ollama_mock_transport()[0],
+    )
+    assert code_bad == 2
+    code_empty = ev.main(
+        [
+            *common,
+            "--sets",
+            " ",
+            "--eval-dir",
+            str(tmp_path / "e4"),
+            "--out",
+            str(tmp_path / "empty.json"),
+        ],
+        transport=_make_ollama_mock_transport()[0],
+    )
+    assert code_empty == 2
+
+
+def test_f7_sets_synth_real_dev_only_both_modes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base, gold_path, synth_path, _ = _make_gold_env(tmp_path)
+    real_block, real_idx, real_resolver_factory = _make_v_real_fixture(tmp_path)
+    cfg_path = _write_yaml(
+        tmp_path / "cfg_real.yaml",
+        {
+            "version": 1,
+            "proxy_labels": {
+                "g_id1": "supported",
+                "g_id2": "supported",
+                "g_en1": "supported",
+                "g_en2": "partially_supported",
+            },
+            "synth_file": str(synth_path),
+            "real": real_block,
+        },
+    )
+    out = tmp_path / "f7.json"
+    # Kembalikan vonis non-insufficient_evidence dengan C1 agar J4 dinilai (bukan N/A).
+    transport, _ = _make_custom_ollama_transport(
+        lambda _i, _u: json.dumps(
+            {
+                "verdict": "supported",
+                "evidence_id": "C1",
+                "evidence_quote": "fermentasi anaerobik oleh ragi mengubah biomassa menjadi",
+                "issue_type": "none",
+                "reason": "ok",
+            }
+        )
+    )
+    code = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev"),
+            "--sets",
+            "synth,real",
+            "--synth-subset",
+            "dev-only",
+            "--mode",
+            "both",
+            "--judge-model",
+            "granite4.2:3b",
+            "--translator-model",
+            "llama3.2:3b",
+            "--out",
+            str(out),
+        ],
+        transport=transport,
+        resolver_factory=real_resolver_factory,
+        real_index_override=real_idx,
+        ram_probe=lambda: 2048,
+    )
+    assert code == 0
+    stdout = capsys.readouterr().out
+    data = json.loads(out.read_text(encoding="utf-8"))
+    raw_progress = out.with_name(out.stem + ".progress.jsonl").read_text(encoding="utf-8")
+
+    # Hanya V-synth dev (s_num_1) dan V-real (r_real_1); TIDAK ADA id uji (s_num_2).
+    assert {(r["mode"], r["set"], r["id"]) for r in data["items"]} == {
+        ("end-to-end", "V-synth", "s_num_1"),
+        ("end-to-end", "V-real", "r_real_1"),
+        ("gold-evidence", "V-synth", "s_num_1"),
+    }
+    assert "s_num_2" not in {r["id"] for r in data["items"]}
+    assert "s_num_2" not in {c["id"] for c in data["llm_calls"]}
+    assert "s_num_2" not in raw_progress
+
+    assert data["criteria"]["J3s_test"]["n"] == 0
+    assert data["criteria"]["J3s_test"]["status"] == "N/A"
+    assert data["criteria"]["J3s"]["status"] == ev.DEV_SUBSET_LABEL
+    assert data["criteria"]["J1p"]["status"] == "N/A"
+    assert data["criteria"]["J7"]["status"] == "N/A"
+    assert data["criteria"]["J4"]["status"] in {"LULUS", "GAGAL"}
+    assert data["info"]["cli_gate"]["passed"] is None
+    assert data["info"]["cli_gate"]["undetermined_reason"] == "komponen_tidak_dinilai:J1p,J3s,J7"
+    assert data["run"]["partial_run"] is True
+    assert data["run"]["sets"] == ["synth", "real"]
+    assert "RUN PARSIAL: sets=synth,real; kriteria hanya informasional, bukan kriteria" in stdout
+
+
+def test_f8_synth_subset_dev_legacy_and_dev_only_leak_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+    out_dev = tmp_path / "f8_dev.json"
+    t_dev, _ = _make_ollama_mock_transport()
+    code_dev = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev_dev"),
+            "--sets",
+            "synth",
+            "--synth-subset",
+            "dev",
+            "--mode",
+            "end-to-end",
+            "--judge-model",
+            "granite4.2:3b",
+            "--translator-model",
+            "llama3.2:3b",
+            "--out",
+            str(out_dev),
+        ],
+        transport=t_dev,
+        ram_probe=lambda: 2048,
+    )
+    assert code_dev == 0
+    d_dev = json.loads(out_dev.read_text(encoding="utf-8"))
+    # s_num_2 dijalankan sebagai extra_test (tidak masuk items/J3s, masuk J3s_test & llm_calls).
+    assert [r["id"] for r in d_dev["items"]] == ["s_num_1"]
+    assert "s_num_2" in {c["id"] for c in d_dev["llm_calls"]}
+    assert d_dev["criteria"]["J3s"]["n"] == 1
+    assert d_dev["criteria"]["J3s"]["status"] == ev.DEV_SUBSET_LABEL
+    assert d_dev["criteria"]["J3s_test"]["n"] == 1
+    assert d_dev["criteria"]["J3s_test"]["status"] in {"LULUS", "TIPIS", "GAGAL"}
+
+    # Simulasi kebocoran butir uji pada mode dev-only -> invalid dev_only_test_leak (kode 3).
+    orig_split = ev.split_synth_items
+
+    def _leaky_split(items: Any, subset: Any = "all") -> Any:
+        all_e, _sel, test_e = orig_split(items, subset)
+        return all_e, list(all_e), test_e
+
+    monkeypatch.setattr(ev, "split_synth_items", _leaky_split)
+    out_leak = tmp_path / "f8_leak.json"
+    t_leak, _ = _make_ollama_mock_transport()
+    code_leak = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev_leak"),
+            "--sets",
+            "synth",
+            "--synth-subset",
+            "dev-only",
+            "--mode",
+            "end-to-end",
+            "--judge-model",
+            "granite4.2:3b",
+            "--translator-model",
+            "llama3.2:3b",
+            "--out",
+            str(out_leak),
+        ],
+        transport=t_leak,
+        ram_probe=lambda: 2048,
+    )
+    assert code_leak == 3
+    d_leak = json.loads(out_leak.read_text(encoding="utf-8"))
+    assert d_leak["invalid_run"] is True
+    assert "dev_only_test_leak" in d_leak["invalid_reasons"]
+
+
+def test_f9_sets_proxy_only_and_pair_synth_without_real(tmp_path: Path) -> None:
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+
+    out_p = tmp_path / "f9_proxy.json"
+    t_p, _ = _make_ollama_mock_transport()
+    assert (
+        ev.main(
+            [
+                "--gold",
+                str(gold_path),
+                "--config",
+                str(cfg_path),
+                "--base-dir",
+                str(base),
+                "--eval-dir",
+                str(tmp_path / "ev_p"),
+                "--sets",
+                "proxy",
+                "--mode",
+                "end-to-end",
+                "--judge-model",
+                "granite4.2:3b",
+                "--translator-model",
+                "llama3.2:3b",
+                "--out",
+                str(out_p),
+            ],
+            transport=t_p,
+            ram_probe=lambda: 2048,
+        )
+        == 0
+    )
+    dp = json.loads(out_p.read_text(encoding="utf-8"))
+    assert dp["sets"]["V-proxy"]["in_sets"] is True
+    for sname in ("V-synth", "V-pair", "V-real"):
+        assert dp["sets"][sname]["in_sets"] is False
+        assert dp["sets"][sname]["n"] == 0
+        assert dp["sets"][sname]["counts_by_label"] == {}
+    assert dp["criteria"]["J3s"]["status"] == "N/A"
+    assert dp["criteria"]["J3s_test"]["status"] == "N/A"
+    assert dp["criteria"]["J7"]["status"] == "N/A"
+
+    out_ps = tmp_path / "f9_ps.json"
+    t_ps, _ = _make_ollama_mock_transport()
+    assert (
+        ev.main(
+            [
+                "--gold",
+                str(gold_path),
+                "--config",
+                str(cfg_path),
+                "--base-dir",
+                str(base),
+                "--eval-dir",
+                str(tmp_path / "ev_ps"),
+                "--sets",
+                "pair,synth",
+                "--pairs",
+                "2",
+                "--mode",
+                "end-to-end",
+                "--judge-model",
+                "granite4.2:3b",
+                "--translator-model",
+                "llama3.2:3b",
+                "--out",
+                str(out_ps),
+            ],
+            transport=t_ps,
+            ram_probe=lambda: 2048,
+        )
+        == 0
+    )
+    dps = json.loads(out_ps.read_text(encoding="utf-8"))
+    assert dps["sets"]["V-pair"]["in_sets"] is True
+    assert dps["sets"]["V-synth"]["in_sets"] is True
+    assert dps["sets"]["V-proxy"]["in_sets"] is False
+    assert dps["sets"]["V-proxy"]["n"] == 0
+    assert dps["sets"]["V-real"]["in_sets"] is False
+    assert dps["sets"]["V-real"]["n"] == 0
+    assert dps["criteria"]["J1p"]["status"] == "N/A"
+    assert dps["criteria"]["J5"]["status"] == "N/A"
+
+
+def test_f10_compute_cli_gate_partial_run() -> None:
+    all_pass = {
+        "J1p": {"status": "LULUS"},
+        "J2": {"status": "LULUS"},
+        "J3s": {"status": "LULUS"},
+        "J4": {"status": "LULUS"},
+        "J7": {"status": "LULUS"},
+    }
+    res_partial = ev.compute_cli_gate(all_pass, invalid_run=False, partial_run=True)
+    assert res_partial["passed"] is None
+    assert res_partial["undetermined_reason"] == "run_parsial"
+
+    res_inv = ev.compute_cli_gate(all_pass, invalid_run=True, partial_run=True)
+    assert res_inv["passed"] is None
+    assert res_inv["undetermined_reason"] == "run_invalid"
+
+    with_na = dict(all_pass, J7={"status": "N/A"})
+    res_na = ev.compute_cli_gate(with_na, invalid_run=False, partial_run=True)
+    assert res_na["passed"] is None
+    assert res_na["undetermined_reason"] == "komponen_tidak_dinilai:J7"
+
+    res_full = ev.compute_cli_gate(all_pass, invalid_run=False, partial_run=False)
+    assert res_full["passed"] is True
+    assert res_full["undetermined_reason"] is None
+
+
+def test_f11_run_label_validation_and_output(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+    common = [
+        "--gold",
+        str(gold_path),
+        "--config",
+        str(cfg_path),
+        "--base-dir",
+        str(base),
+        "--eval-dir",
+        str(tmp_path / "ev"),
+        "--judge-model",
+        "granite4.2:3b",
+        "--translator-model",
+        "llama3.2:3b",
+        "--mode",
+        "end-to-end",
+        "--sets",
+        "proxy",
+    ]
+    for bad_label in ("", "x" * 81, "uji non ascii \u2014", "ada\nnewline"):
+        assert (
+            ev.main(
+                [*common, "--run-label", bad_label, "--out", str(tmp_path / "bad.json")],
+                transport=_make_ollama_mock_transport()[0],
+            )
+            == 2
+        )
+
+    out = tmp_path / "f11.json"
+    t_ok, _ = _make_ollama_mock_transport()
+    assert (
+        ev.main(
+            [*common, "--run-label", "pilot-dev-01", "--out", str(out)],
+            transport=t_ok,
+            ram_probe=lambda: 2048,
+        )
+        == 0
+    )
+    stdout = capsys.readouterr().out
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["run"]["label"] == "pilot-dev-01"
+    assert "LABEL: pilot-dev-01" in stdout
+
+
+def test_f12_check_mode_with_sets_no_llm(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+
+    def _forbid(**_kw: Any) -> Any:
+        raise AssertionError("klien LLM tidak boleh dibuat pada --check")
+
+    code = ev.main(
+        [
+            "--check",
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--sets",
+            "real,synth",
+            "--run-label",
+            "cek-sets",
+            "--judge-model",
+            "dummy",
+        ],
+        client_factory=_forbid,
+    )
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "sets=synth,real" in out
+    assert "partial_run=True" in out
+    assert "LABEL: cek-sets" in out
+    assert "RUN PARSIAL: sets=synth,real;" in out
+
+
+def test_f13_real_skipped_when_not_in_sets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    base, gold_path, synth_path, _ = _make_gold_env(tmp_path)
+    real_block, _, _ = _make_v_real_fixture(tmp_path)
+    cfg_path = _write_yaml(
+        tmp_path / "cfg_with_real.yaml",
+        {
+            "version": 1,
+            "proxy_labels": {
+                "g_id1": "supported",
+                "g_id2": "supported",
+                "g_en1": "supported",
+                "g_en2": "partially_supported",
+            },
+            "synth_file": str(synth_path),
+            "real": real_block,
+        },
+    )
+
+    def _forbid_real(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("prepare_v_real tidak boleh dipanggil bila real tidak ada di --sets")
+
+    monkeypatch.setattr(ev, "prepare_v_real", _forbid_real)
+    out = tmp_path / "f13.json"
+    t_ok, _ = _make_ollama_mock_transport()
+    code = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev"),
+            "--sets",
+            "proxy",
+            "--mode",
+            "end-to-end",
+            "--judge-model",
+            "granite4.2:3b",
+            "--translator-model",
+            "llama3.2:3b",
+            "--out",
+            str(out),
+        ],
+        transport=t_ok,
+        ram_probe=lambda: 2048,
+    )
+    assert code == 0
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["sets"]["V-real"]["in_sets"] is False
+    assert data["sets"]["V-real"]["skipped"] is True
+    assert data["sets"]["V-real"]["n"] == 0
+
+
+def test_f14_import_guard_paket_f_no_llm() -> None:
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+    code = (
+        "import importlib.util, sys;"
+        f"s = importlib.util.spec_from_file_location('ev_paket_f', {str(SCRIPT_EV)!r});"
+        "m = importlib.util.module_from_spec(s); sys.modules['ev_paket_f'] = m;"
+        "s.loader.exec_module(m);"
+        "bad = [n for n in sys.modules if n.startswith('naskah_lint.llm') or n == 'rapidfuzz' or n == 'difflib'];"
+        "assert not bad, bad;"
+        "assert m.CANONICAL_SETS == ('proxy', 'synth', 'pair', 'real');"
+        "assert m.QUOTE_DIAG_VERSION == 1;"
+        "assert callable(m.parse_sets);"
+        "assert callable(m.validate_run_label);"
+        "assert callable(m.compute_quote_diag);"
+        "assert callable(m.compute_quote_diag_summary);"
         "print('ok')"
     )
     res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
