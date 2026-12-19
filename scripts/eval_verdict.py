@@ -47,6 +47,13 @@ Fitur evaluasi & ekspor (skema JSON v2):
   versi gold di ``diagnostic_gold_evidence.info.findings_without_evidence``) tanpa mengubah
   ambang ``J7``.
 
+Kriteria revisi pasca-hasil (``j5-informasional-v1``):
+- ``J5`` kini bersifat informasional (``kriteria revisi pasca-hasil``) dan tidak menentukan
+  syarat sambung ke CLI; ambang ``eval_j5`` (LULUS <= 20 s, TIPIS <= 30 s) tidak berubah dan
+  tetap dicatat sebagai ``legacy_status`` melalui ``annotate_j5``. Syarat sambung dihitung
+  oleh ``compute_cli_gate`` pada ``info.cli_gate`` (``J1p``, ``J2``, ``J4``, ``J7`` LULUS dan
+  ``J3s`` minimal TIPIS; ``J5`` dikecualikan).
+
 Privasi & isolasi:
 - Impor ``naskah_lint.llm``, ``naskah_lint.storage.semantic_cache``,
   ``naskah_lint.analyzers.claim_judge``, dan ``naskah_lint.analyzers.claim_translate`` hanya
@@ -78,7 +85,7 @@ import statistics
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -136,6 +143,12 @@ GROUNDING_REASONS: frozenset[str] = frozenset(
     }
 )
 DEV_SUBSET_LABEL = "dev (penyetelan), bukan kriteria"
+J5_REVISION_LABEL = "kriteria revisi pasca-hasil"
+CRITERIA_REVISION_ID = "j5-informasional-v1"
+J5_ESTIMATE_CLAIMS = 20
+CLI_GATE_RULE = "J1p, J2, J4, J7 LULUS dan J3s minimal TIPIS; J5 tidak menentukan"
+_CLI_GATE_COMPONENTS: tuple[str, ...] = ("J1p", "J2", "J3s", "J4", "J7")
+_CLI_GATE_EVALUATED_STATUSES: frozenset[str] = frozenset({"LULUS", "TIPIS", "GAGAL"})
 _FINGERPRINT_RE = re.compile(r"^[0-9a-fA-F]{8}$")
 
 VerdictLabel = Literal[
@@ -912,6 +925,54 @@ def eval_j5(items: Sequence[dict[str, Any]], *, diagnostic: bool = False) -> dic
                 "median_s": round(statistics.median(durs), 4),
             }
     return {"value": median_s, "n": n, "status": status, "by_set": by_set}
+
+
+def annotate_j5(j5: dict[str, Any]) -> dict[str, Any]:
+    """Tambahkan metadata informasional pasca-hasil pada hasil ``eval_j5`` tanpa mutasi."""
+    out = dict(j5)
+    value = out.get("value")
+    estimate_min: float | None = (
+        round(J5_ESTIMATE_CLAIMS * float(value) / 60.0, 1) if value is not None else None
+    )
+    out["gating"] = False
+    out["revision_label"] = J5_REVISION_LABEL
+    out["legacy_status"] = out["status"]
+    out["estimate_20_claims_min"] = estimate_min
+    return out
+
+
+def compute_cli_gate(
+    criteria: Mapping[str, Mapping[str, Any]],
+    *,
+    invalid_run: bool,
+) -> dict[str, Any]:
+    """Hitung status syarat sambung CLI tanpa membaca ``J5``."""
+    components = {name: str(criteria[name]["status"]) for name in _CLI_GATE_COMPONENTS}
+    if invalid_run:
+        passed: bool | None = None
+        undetermined_reason: str | None = "run_invalid"
+    else:
+        not_evaluated = [
+            name
+            for name in _CLI_GATE_COMPONENTS
+            if components[name] not in _CLI_GATE_EVALUATED_STATUSES
+        ]
+        if not_evaluated:
+            passed = None
+            undetermined_reason = "komponen_tidak_dinilai:" + ",".join(not_evaluated)
+        else:
+            passed = all(
+                components[name] == "LULUS" for name in ("J1p", "J2", "J4", "J7")
+            ) and components["J3s"] in {"LULUS", "TIPIS"}
+            undetermined_reason = None
+    return {
+        "rule": CLI_GATE_RULE,
+        "passed": passed,
+        "undetermined_reason": undetermined_reason,
+        "components": components,
+        "excluded": ["J5"],
+        "revision_label": J5_REVISION_LABEL,
+    }
 
 
 def compute_pair_load_durations(
@@ -1895,7 +1956,21 @@ def _print_report(payload: dict[str, Any], out_path: Path | None) -> None:
     print("== Kriteria (end-to-end) ==")
     for name in ("J1p", "J2", "J3s", "J3s_test", "J4", "J5", "J7", "J1r", "J3r", "J3p"):
         c = criteria[name]
-        print(f"  {name}: value={c['value']} n={c['n']} status={c['status']}")
+        if name == "J5" and c.get("gating") is False:
+            rev_label = c.get("revision_label", J5_REVISION_LABEL)
+            legacy_status = c.get("legacy_status", c["status"])
+            print(
+                f"  J5: value={c['value']} n={c['n']} status={c['status']} "
+                f"[informasional; {rev_label}; status lama: {legacy_status}]"
+            )
+            est = c.get("estimate_20_claims_min")
+            est_text = f"{est} menit" if est is not None else "tidak tersedia"
+            print(
+                f"  J5 estimasi 20 klaim: {est_text} "
+                "(ekstrapolasi linear dari median run ini; bukan pengukuran 20 klaim)"
+            )
+        else:
+            print(f"  {name}: value={c['value']} n={c['n']} status={c['status']}")
     j6 = criteria["J6"]
     ps = j6["proxy_supported"]
     wbv = ps["wrong_by_verdict"]
@@ -1933,6 +2008,16 @@ def _print_report(payload: dict[str, Any], out_path: Path | None) -> None:
             f"satu_bahasa={sb.get('unsupported', 0)}/{sb.get('n', 0)} "
             f"lintas_bahasa={lb.get('unsupported', 0)}/{lb.get('n', 0)} "
             f"ids={vpu.get('unsupported_ids', [])}"
+        )
+    cli_gate = info.get("cli_gate")
+    if isinstance(cli_gate, dict):
+        reason = cli_gate.get("undetermined_reason")
+        reason_suffix = f" alasan={reason}" if reason else ""
+        rev_label = cli_gate.get("revision_label", J5_REVISION_LABEL)
+        print(
+            f"  CLI gate: passed={cli_gate.get('passed')} "
+            f"komponen={cli_gate.get('components')} "
+            f"[J5 dikecualikan; {rev_label}]{reason_suffix}"
         )
     print()
 
@@ -2860,6 +2945,7 @@ def main(
     e2e_synth_test_rows = [r for r in e2e_synth_rows if r["id"] in test_ids] + e2e_extra_test_rows
     j5_result = eval_j5(e2e_items)
     j5_result.update(compute_j5_variants(e2e_items, recorder.calls, calls_recorded=calls_recorded))
+    j5_result = annotate_j5(j5_result)
     criteria: dict[str, Any] = {
         "J1p": eval_j1p(e2e_items),
         "J2": eval_j2(judge_e2e.stats),
@@ -2933,6 +3019,10 @@ def main(
             "llm_max_failures": llm_max_failures,
             "calls_recorded": calls_recorded,
             "warnings": run_warnings,
+            "criteria_revision": {
+                "id": CRITERIA_REVISION_ID,
+                "J5": {"gating": False, "label": J5_REVISION_LABEL},
+            },
             "hashes": {
                 "gold_sha256": gold_sha_before,
                 "perturbasi_sha256": synth_sha_before,
@@ -2946,6 +3036,7 @@ def main(
         "info": {
             "findings_without_evidence": compute_findings_without_evidence(e2e_items),
             "v_pair_unsupported": compute_v_pair_unsupported(e2e_items),
+            "cli_gate": compute_cli_gate(criteria, invalid_run=bool(invalid_reasons)),
         },
         "k1": k1_map,
         "truncation": trunc_map,
@@ -3018,6 +3109,20 @@ def _build_empty_invalid_payload(
 ) -> dict[str, Any]:
     j5_empty = eval_j5([])
     j5_empty.update(compute_j5_variants([], [], calls_recorded=calls_recorded))
+    j5_empty = annotate_j5(j5_empty)
+    criteria_empty: dict[str, Any] = {
+        "J1p": eval_j1p([]),
+        "J2": eval_j2({}),
+        "J3s": eval_j3s([]),
+        "J3s_test": eval_j3s([]),
+        "J4": eval_j4([]),
+        "J5": j5_empty,
+        "J7": eval_j7([]),
+        "J1r": eval_j1r([]),
+        "J3r": eval_j3r([]),
+        "J3p": eval_j3p([]),
+        "J6": eval_j6([]),
+    }
     resolved_phase_totals = phase_totals or {
         "phase1_s": None,
         "unload_s": None,
@@ -3057,6 +3162,10 @@ def _build_empty_invalid_payload(
             "llm_max_failures": llm_max_failures,
             "calls_recorded": calls_recorded,
             "warnings": run_warnings,
+            "criteria_revision": {
+                "id": CRITERIA_REVISION_ID,
+                "J5": {"gating": False, "label": J5_REVISION_LABEL},
+            },
             "hashes": hashes,
         },
         "sets": {
@@ -3069,22 +3178,11 @@ def _build_empty_invalid_payload(
             "V-real": real_meta,
         },
         "items": [],
-        "criteria": {
-            "J1p": eval_j1p([]),
-            "J2": eval_j2({}),
-            "J3s": eval_j3s([]),
-            "J3s_test": eval_j3s([]),
-            "J4": eval_j4([]),
-            "J5": j5_empty,
-            "J7": eval_j7([]),
-            "J1r": eval_j1r([]),
-            "J3r": eval_j3r([]),
-            "J3p": eval_j3p([]),
-            "J6": eval_j6([]),
-        },
+        "criteria": criteria_empty,
         "info": {
             "findings_without_evidence": compute_findings_without_evidence([]),
             "v_pair_unsupported": compute_v_pair_unsupported([]),
+            "cli_gate": compute_cli_gate(criteria_empty, invalid_run=True),
         },
         "k1": {},
         "truncation": {},

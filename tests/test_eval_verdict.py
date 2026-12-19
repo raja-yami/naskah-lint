@@ -1,4 +1,4 @@
-"""Tes scripts/eval_verdict.py (E1-E48; klien/transport palsu & berkas sintetis, tanpa jaringan)."""
+"""Tes scripts/eval_verdict.py (E1-E57; klien/transport palsu & berkas sintetis, tanpa jaringan)."""
 
 from __future__ import annotations
 
@@ -3623,6 +3623,365 @@ def test_e48_c14_import_guard_new_symbols_no_llm() -> None:
         "assert m.UNLOAD_TIMEOUT_S == 30.0;"
         "assert m.THINK_PROBE_MAX_CALLS == 3;"
         "assert m.RELOAD_LOAD_DURATION_S == 1.0;"
+        "print('ok')"
+    )
+    res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+    assert res.returncode == 0, res.stdout + res.stderr
+
+
+# ---- E49 (T1): eval_j5 tidak berubah (kunci dan ambang) ---------------------------------------
+def test_e49_eval_j5_unchanged_boundaries_and_keys() -> None:
+    cases = [
+        ([20.0], "LULUS"),
+        ([20.01], "TIPIS"),
+        ([30.0], "TIPIS"),
+        ([30.01], "GAGAL"),
+        ([], "N/A"),
+    ]
+    for durs, expected_status in cases:
+        rows = [{"set": "V-proxy", "duration_s": d} for d in durs]
+        res = ev.eval_j5(rows)
+        assert set(res.keys()) == {"value", "n", "status", "by_set"}
+        assert res["status"] == expected_status
+        assert res["n"] == len(durs)
+
+
+# ---- E50 (T2): annotate_j5 aditif dan tidak memutasi masukan ----------------------------------
+def test_e50_annotate_j5_additive_and_non_mutating() -> None:
+    for dur, expected_status in (
+        (20.0, "LULUS"),
+        (20.01, "TIPIS"),
+        (30.0, "TIPIS"),
+        (30.01, "GAGAL"),
+    ):
+        raw = ev.eval_j5([{"set": "V-proxy", "duration_s": dur}])
+        snapshot = json.loads(json.dumps(raw))
+        annotated = ev.annotate_j5(raw)
+        assert raw == snapshot
+        for key, val in raw.items():
+            assert annotated[key] == val
+        assert annotated["status"] == expected_status
+        assert annotated["legacy_status"] == annotated["status"]
+        assert annotated["gating"] is False
+        assert annotated["revision_label"] == "kriteria revisi pasca-hasil"
+
+
+# ---- E51 (T3): Matematika estimate_20_claims_min ----------------------------------------------
+def test_e51_annotate_j5_estimate_20_claims_math() -> None:
+    a30 = ev.annotate_j5(ev.eval_j5([{"set": "V-proxy", "duration_s": 30.0}]))
+    assert a30["estimate_20_claims_min"] == 10.0
+
+    a36 = ev.annotate_j5(ev.eval_j5([{"set": "V-proxy", "duration_s": 36.2625}]))
+    assert a36["estimate_20_claims_min"] == 12.1
+
+    empty = ev.eval_j5([])
+    assert empty["value"] is None
+    a_empty = ev.annotate_j5(empty)
+    assert a_empty["estimate_20_claims_min"] is None
+    assert a_empty["legacy_status"] == "N/A"
+    assert a_empty["gating"] is False
+
+
+# ---- E52 (T4): Jalur utama menyertakan anotasi J5, criteria_revision, dan info.cli_gate -------
+def test_e52_main_end_to_end_j5_annotation_and_cli_gate(tmp_path: Path) -> None:
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+    out = tmp_path / "e52.json"
+    transport, _ = _make_ollama_mock_transport()
+    code = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev"),
+            "--mode",
+            "end-to-end",
+            "--judge-model",
+            "granite4.2:3b",
+            "--translator-model",
+            "llama3.2:3b",
+            "--pairs",
+            "2",
+            "--out",
+            str(out),
+        ],
+        transport=transport,
+    )
+    assert code == 0
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["schema_version"] == 2
+    assert data["run"]["criteria_revision"] == {
+        "id": "j5-informasional-v1",
+        "J5": {"gating": False, "label": "kriteria revisi pasca-hasil"},
+    }
+    j5 = data["criteria"]["J5"]
+    raw_j5 = ev.eval_j5(data["items"])
+    assert j5["gating"] is False
+    assert j5["revision_label"] == "kriteria revisi pasca-hasil"
+    assert j5["legacy_status"] == j5["status"]
+    assert j5["value"] == raw_j5["value"]
+    assert j5["status"] == raw_j5["status"]
+    assert "estimate_20_claims_min" in j5
+    assert j5["estimate_20_claims_min"] == round(20 * raw_j5["value"] / 60.0, 1)
+
+    cli_gate = data["info"]["cli_gate"]
+    assert set(cli_gate.keys()) == {
+        "rule",
+        "passed",
+        "undetermined_reason",
+        "components",
+        "excluded",
+        "revision_label",
+    }
+    assert cli_gate["excluded"] == ["J5"]
+    assert cli_gate["revision_label"] == "kriteria revisi pasca-hasil"
+
+
+# ---- E53 (T5): Keluaran terminal baris J5 informasional, estimasi, dan CLI gate ---------------
+def test_e53_terminal_j5_informational_and_cli_gate_lines(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+    out = tmp_path / "e53.json"
+    transport, _ = _make_ollama_mock_transport()
+    code = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev"),
+            "--mode",
+            "end-to-end",
+            "--judge-model",
+            "granite4.2:3b",
+            "--translator-model",
+            "llama3.2:3b",
+            "--pairs",
+            "2",
+            "--out",
+            str(out),
+        ],
+        transport=transport,
+    )
+    assert code == 0
+    lines = capsys.readouterr().out.splitlines()
+    j5_lines = [line for line in lines if line.startswith("  J5: ")]
+    assert len(j5_lines) == 1
+    assert "kriteria revisi pasca-hasil" in j5_lines[0]
+    assert "status lama:" in j5_lines[0]
+    est_lines = [line for line in lines if line.startswith("  J5 estimasi 20 klaim: ")]
+    assert len(est_lines) == 1
+    gate_lines = [line for line in lines if line.startswith("  CLI gate: ")]
+    assert len(gate_lines) == 1
+    assert "J5 dikecualikan" in gate_lines[0]
+    assert "kriteria revisi pasca-hasil" in gate_lines[0]
+
+
+# ---- E54 (T6): Tabel kebenaran compute_cli_gate -----------------------------------------------
+def test_e54_compute_cli_gate_truth_table() -> None:
+    def _criteria(**statuses: str) -> dict[str, dict[str, Any]]:
+        base: dict[str, dict[str, Any]] = {
+            "J1p": {"status": "LULUS"},
+            "J2": {"status": "LULUS"},
+            "J3s": {"status": "LULUS"},
+            "J4": {"status": "LULUS"},
+            "J7": {"status": "LULUS"},
+            "J5": {"status": "LULUS"},
+        }
+        for key, status in statuses.items():
+            base[key] = {"status": status}
+        return base
+
+    # (a) J1p, J2, J4, J7 LULUS + J3s TIPIS -> True
+    res_a = ev.compute_cli_gate(_criteria(J3s="TIPIS"), invalid_run=False)
+    assert res_a["passed"] is True
+    assert res_a["undetermined_reason"] is None
+
+    # (b) J3s LULUS -> True
+    res_b = ev.compute_cli_gate(_criteria(), invalid_run=False)
+    assert res_b["passed"] is True
+    assert res_b["undetermined_reason"] is None
+
+    # (c) J3s GAGAL -> False
+    res_c = ev.compute_cli_gate(_criteria(J3s="GAGAL"), invalid_run=False)
+    assert res_c["passed"] is False
+    assert res_c["undetermined_reason"] is None
+
+    # (d) Satu dari J1p/J2/J4/J7 GAGAL -> False
+    for comp in ("J1p", "J2", "J4", "J7"):
+        res_d = ev.compute_cli_gate(_criteria(**{comp: "GAGAL"}), invalid_run=False)
+        assert res_d["passed"] is False, comp
+        assert res_d["undetermined_reason"] is None
+
+    # (e) J5 tidak berpengaruh (termasuk bila tidak ada di dict criteria)
+    assert ev.compute_cli_gate(_criteria(J5="GAGAL"), invalid_run=False)["passed"] is True
+    assert (
+        ev.compute_cli_gate(_criteria(J5="LULUS", J2="GAGAL"), invalid_run=False)["passed"] is False
+    )
+    no_j5 = _criteria()
+    del no_j5["J5"]
+    assert ev.compute_cli_gate(no_j5, invalid_run=False)["passed"] is True
+
+    # (f) invalid_run=True -> None, run_invalid
+    res_f = ev.compute_cli_gate(_criteria(), invalid_run=True)
+    assert res_f["passed"] is None
+    assert res_f["undetermined_reason"] == "run_invalid"
+
+    # (g) J4 berstatus N/A -> None, komponen_tidak_dinilai:J4
+    res_g = ev.compute_cli_gate(_criteria(J4="N/A"), invalid_run=False)
+    assert res_g["passed"] is None
+    assert res_g["undetermined_reason"] == "komponen_tidak_dinilai:J4"
+
+    # (h) J3s berstatus DEV_SUBSET_LABEL -> None
+    res_h = ev.compute_cli_gate(_criteria(J3s=ev.DEV_SUBSET_LABEL), invalid_run=False)
+    assert res_h["passed"] is None
+    assert res_h["undetermined_reason"] == "komponen_tidak_dinilai:J3s"
+
+    # (i) Kasus status run 10c2 -> passed False
+    res_i = ev.compute_cli_gate(
+        _criteria(J1p="LULUS", J2="GAGAL", J3s="GAGAL", J4="GAGAL", J7="LULUS", J5="GAGAL"),
+        invalid_run=False,
+    )
+    assert res_i["passed"] is False
+    assert res_i["undetermined_reason"] is None
+    assert res_i["excluded"] == ["J5"]
+    assert "J5" not in res_i["components"]
+
+
+# ---- E55 (T7): Payload invalid awal (judge_health_unusable) -----------------------------------
+def test_e55_early_invalid_payload_has_j5_annotation_and_cli_gate(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+    out_invalid = tmp_path / "e55_invalid.json"
+
+    def _factory_judge_down(**kw: Any) -> Any:
+        if kw["role"] == "judge":
+            return FakeClientNoTemp(seed=kw["seed"], usable=False)
+        return FakeClientNoTemp(seed=kw["seed"])
+
+    code = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev"),
+            "--judge-model",
+            "fake-judge",
+            "--pairs",
+            "2",
+            "--out",
+            str(out_invalid),
+        ],
+        client_factory=_factory_judge_down,
+    )
+    assert code == 3
+    data = json.loads(out_invalid.read_text(encoding="utf-8"))
+    assert data["criteria"]["J5"]["gating"] is False
+    assert data["criteria"]["J5"]["estimate_20_claims_min"] is None
+    assert data["run"]["criteria_revision"] == {
+        "id": "j5-informasional-v1",
+        "J5": {"gating": False, "label": "kriteria revisi pasca-hasil"},
+    }
+    assert data["info"]["cli_gate"]["passed"] is None
+    assert data["info"]["cli_gate"]["undetermined_reason"] == "run_invalid"
+    stdout = capsys.readouterr().out
+    assert "tidak tersedia" in stdout
+    assert "alasan=run_invalid" in stdout
+
+
+# ---- E56 (T8): Privasi nilai tambahan dan sentinel klaim/note/thinking ------------------------
+def test_e56_j5_and_cli_gate_privacy_no_sentinel(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    s_claim = "SENTINEL_E56_CLAIM_111"
+    s_note = "SENTINEL_E56_NOTE_222"
+    s_think = "SENTINEL_E56_THINK_333"
+    base, gold_path, _, cfg_path = _make_gold_env(
+        tmp_path, claim_sentinel=s_claim, note_sentinel=s_note
+    )
+    out = tmp_path / "e56.json"
+    t_priv, _ = _make_ollama_mock_transport(
+        judge_thinking_calls={1},
+        judge_thinking_text=s_think,
+    )
+    code = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev"),
+            "--mode",
+            "end-to-end",
+            "--schedule",
+            "two-stage",
+            "--judge-think",
+            "default",
+            "--judge-model",
+            "granite4.2:3b",
+            "--translator-model",
+            "llama3.2:3b",
+            "--pairs",
+            "2",
+            "--out",
+            str(out),
+        ],
+        transport=t_priv,
+    )
+    assert code == 0
+    captured = capsys.readouterr()
+    raw_json = out.read_text(encoding="utf-8")
+    for sentinel in (s_claim, s_note, s_think, "SENTINEL_REASON_XYZ", QUOTE_ID):
+        assert sentinel not in raw_json
+        assert sentinel not in captured.out
+        assert sentinel not in captured.err
+
+    data = json.loads(raw_json)
+    j5 = data["criteria"]["J5"]
+    assert isinstance(j5["gating"], bool)
+    assert isinstance(j5["revision_label"], str)
+    assert isinstance(j5["legacy_status"], str)
+    assert j5["estimate_20_claims_min"] is None or isinstance(
+        j5["estimate_20_claims_min"], (int, float)
+    )
+    gate = data["info"]["cli_gate"]
+    assert gate["passed"] is None or isinstance(gate["passed"], bool)
+    assert isinstance(gate["rule"], str)
+    assert gate["undetermined_reason"] is None or isinstance(gate["undetermined_reason"], str)
+    assert gate["excluded"] == ["J5"]
+    assert all(isinstance(v, str) for v in gate["components"].values())
+
+
+# ---- E57 (T9): Import guard subprocess untuk simbol Paket E -----------------------------------
+def test_e57_import_guard_paket_e_symbols_no_llm() -> None:
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+    code = (
+        "import importlib.util, sys;"
+        f"s = importlib.util.spec_from_file_location('ev_paket_e', {str(SCRIPT_EV)!r});"
+        "m = importlib.util.module_from_spec(s); sys.modules['ev_paket_e'] = m;"
+        "s.loader.exec_module(m);"
+        "llm_mods = [n for n in sys.modules if n.startswith('naskah_lint.llm')];"
+        "assert not llm_mods, llm_mods;"
+        "assert m.J5_REVISION_LABEL == 'kriteria revisi pasca-hasil';"
+        "assert m.CRITERIA_REVISION_ID == 'j5-informasional-v1';"
+        "assert m.J5_ESTIMATE_CLAIMS == 20;"
+        "assert callable(m.annotate_j5);"
+        "assert callable(m.compute_cli_gate);"
         "print('ok')"
     )
     res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
