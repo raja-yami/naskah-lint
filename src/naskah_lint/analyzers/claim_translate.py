@@ -1,7 +1,8 @@
 """Fase 2c v0.4: blok bangun internal, belum terhubung ke CLI/pipeline.
 
-Satu-satunya modul analyzers yang boleh memuat naskah_lint.llm dan semantic_cache; hanya
-boleh diimpor secara malas saat --semantic. Tidak ada vonis, hanya kueri pencarian.
+Salah satu dari dua modul analyzers (bersama claim_judge.py) yang boleh memuat naskah_lint.llm
+dan semantic_cache; hanya boleh diimpor secara malas saat --semantic. Tidak ada vonis, hanya
+kueri pencarian.
 """
 
 from __future__ import annotations
