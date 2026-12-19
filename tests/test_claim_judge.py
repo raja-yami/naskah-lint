@@ -43,7 +43,7 @@ from naskah_lint.storage.semantic_cache import (
 )
 from naskah_lint.textutils import normalize_ws
 
-_EXPECTED_PROMPT_HASH = "ffc3722ce2672bc0eb058c5642912d9400ef33f8ae0b067ce87eb4067d4543a1"
+_EXPECTED_PROMPT_HASH = "d89f8f0e1a247eb1c7f5bb28041d241a8c9a12a94fffc2e14e2982a9a0116197"
 _USER_FORMAT_LITERAL = (
     '<claim>\n{claim}\n</claim>\n<excerpt id="C{i}" pages="{p}">\n{text}\n</excerpt>'
 )
@@ -62,6 +62,7 @@ _EXPECTED_STATS_KEYS = {
     "invalid_json",
     "invalid_shape",
     "unknown_evidence_id",
+    "none_with_quote",
     "quote_too_short",
     "quote_is_claim",
     "quote_not_in_chunk",
@@ -73,6 +74,7 @@ _EXPECTED_STATS_KEYS = {
     "verdict_unsupported",
     "verdict_contradicted",
     "verdict_insufficient_evidence",
+    "unsupported_no_evidence",
 }
 
 _SRC_SHA = "a" * 64
@@ -207,11 +209,18 @@ def test_j1_validate_judgement_valid_verdicts_and_display_quote(
 
 
 def test_j1_insufficient_cross_lingual_and_long_quote() -> None:
-    # insufficient_evidence lolos tanpa kutipan.
+    # insufficient_evidence lolos tanpa kutipan (juga bila kutipan terisi).
     raw_ins = _json_verdict("insufficient_evidence", "none", "", "none", "Tidak ada bukti cukup.")
     out_ins, idx_ins, quote_ins, err_ins = validate_judgement(raw_ins, "Some claim.", ["Chunk."])
     assert (err_ins, idx_ins, quote_ins) == (None, None, None)
     assert out_ins is not None and out_ins.verdict == "insufficient_evidence"
+
+    raw_ins_q = _json_verdict(
+        "insufficient_evidence", "none", "kutipan apa saja tetap lolos", "none", "Tetap valid."
+    )
+    out_iq, idx_iq, quote_iq, err_iq = validate_judgement(raw_ins_q, "Some claim.", ["Chunk."])
+    assert (err_iq, idx_iq, quote_iq) == (None, None, None)
+    assert out_iq is not None and out_iq.verdict == "insufficient_evidence"
 
     # Lintas bahasa: klaim Inggris, potongan dan kutipan Indonesia.
     chunk_id = "Hasil uji menunjukkan pengeringan lambat menurunkan retakan susut pada kayu."
@@ -237,6 +246,34 @@ def test_j1_insufficient_cross_lingual_and_long_quote() -> None:
     assert display_long is not None
     assert len(display_long) == 300
     assert display_long == long_quote[:300]
+
+
+def test_j1_unsupported_without_evidence() -> None:
+    chunk = "Header.  Prolonged   DRYING of wet timber greatly reduces shrinkage cracks. Footer."
+    claim = "Slow seasoning of wood prevents cracking in kilns."
+
+    # unsupported + "none" + "" sah tanpa bukti.
+    raw_empty = _json_verdict("unsupported", "none", "", "none", "Tidak ada dukungan di potongan.")
+    out_empty, idx_empty, quote_empty, err_empty = validate_judgement(raw_empty, claim, [chunk])
+    assert (idx_empty, quote_empty, err_empty) == (None, None, None)
+    assert isinstance(out_empty, JudgeOutput)
+    assert out_empty.verdict == "unsupported"
+
+    # unsupported + "none" + kutipan hanya spasi/tab juga dianggap kosong dan sah.
+    raw_ws = _json_verdict("unsupported", "none", "   \t ", "none", "Tidak ada dukungan.")
+    out_ws, idx_ws, quote_ws, err_ws = validate_judgement(raw_ws, claim, [chunk])
+    assert (idx_ws, quote_ws, err_ws) == (None, None, None)
+    assert isinstance(out_ws, JudgeOutput)
+    assert out_ws.verdict == "unsupported"
+
+    # unsupported + C1 + kutipan valid tetap lolos (toleran).
+    model_quote = "prolonged drying of wet timber greatly reduces shrinkage cracks"
+    raw_with_ev = _json_verdict("unsupported", "C1", model_quote, "none", "Ada bukti terkait.")
+    out_ev, idx_ev, quote_ev, err_ev = validate_judgement(raw_with_ev, claim, [chunk])
+    assert err_ev is None
+    assert isinstance(out_ev, JudgeOutput)
+    assert idx_ev == 0
+    assert quote_ev == "Prolonged DRYING of wet timber greatly reduces shrinkage cracks"
 
 
 # ---- J2. Semua alasan gagal + pemotongan reason > 200 karakter ------------------------------
@@ -301,6 +338,71 @@ def test_j1_insufficient_cross_lingual_and_long_quote() -> None:
         ),
         (
             _json_verdict("supported", "none", "satu dua tiga empat lima enam tujuh", "none"),
+            "klaim uji berbeda",
+            ["satu dua tiga empat lima enam tujuh"],
+            "unknown_evidence_id",
+        ),
+        (
+            _json_verdict("supported", "none", "", "none"),
+            "klaim uji berbeda",
+            ["satu dua tiga empat lima enam tujuh"],
+            "unknown_evidence_id",
+        ),
+        (
+            _json_verdict(
+                "partially_supported",
+                "none",
+                "satu dua tiga empat lima enam tujuh",
+                "overgeneralization",
+            ),
+            "klaim uji berbeda",
+            ["satu dua tiga empat lima enam tujuh"],
+            "unknown_evidence_id",
+        ),
+        (
+            _json_verdict("contradicted", "none", "", "direction"),
+            "klaim uji berbeda",
+            ["satu dua tiga empat lima enam tujuh"],
+            "unknown_evidence_id",
+        ),
+        (
+            _json_verdict("unsupported", "none", "satu dua tiga empat lima enam tujuh", "none"),
+            "klaim uji berbeda",
+            ["satu dua tiga empat lima enam tujuh"],
+            "none_with_quote",
+        ),
+        (
+            _json_verdict("unsupported", "none", "singkat", "none"),
+            "klaim uji berbeda",
+            ["satu dua tiga empat lima enam tujuh"],
+            "none_with_quote",
+        ),
+        (
+            _json_verdict("unsupported", "C9", "satu dua tiga empat lima enam tujuh", "none"),
+            "klaim uji berbeda",
+            ["satu dua tiga empat lima enam tujuh", "potongan kedua juga ada di sini"],
+            "unknown_evidence_id",
+        ),
+        (
+            _json_verdict("unsupported", "C1", "", "none"),
+            "klaim uji berbeda",
+            ["satu dua tiga empat lima enam tujuh"],
+            "quote_too_short",
+        ),
+        (
+            _json_verdict("unsupported", "None", "", "none"),
+            "klaim uji berbeda",
+            ["satu dua tiga empat lima enam tujuh"],
+            "unknown_evidence_id",
+        ),
+        (
+            _json_verdict("unsupported", " none ", "", "none"),
+            "klaim uji berbeda",
+            ["satu dua tiga empat lima enam tujuh"],
+            "unknown_evidence_id",
+        ),
+        (
+            _json_verdict("supported", "None", "", "none"),
             "klaim uji berbeda",
             ["satu dua tiga empat lima enam tujuh"],
             "unknown_evidence_id",
@@ -766,6 +868,21 @@ def test_j7_retry_rules(tmp_path: Path) -> None:
     assert len(c_nq.calls) == 1
     assert r_nq.votes[0].retried is False
 
+    # none_with_quote juga TIDAK memicu retry.
+    bad_none_quote = _json_verdict(
+        "unsupported", "none", "words definitely missing from excerpt here", "none"
+    )
+    c_nwq = FakeLlmClient([bad_none_quote], model_id="m@nwq")
+    j_nwq = ClaimJudge(c_nwq, cache)
+    r_nwq = j_nwq.judge(claim, [ev], source_sha256=_SRC_SHA)
+    assert r_nwq.verdict == "insufficient_evidence"
+    assert r_nwq.degraded_reason == "none_with_quote"
+    assert r_nwq.votes[0].raw_verdict == "unsupported"
+    assert r_nwq.votes[0].retried is False
+    assert j_nwq.stats["retries"] == 0
+    assert j_nwq.stats["none_with_quote"] == 1
+    assert len(c_nwq.calls) == 1
+
 
 # ---- J8. Parameter max_chunks dan chunk_char_limit ------------------------------------------
 @pytest.mark.parametrize("k", [1, 2, 4, 8])
@@ -833,6 +950,10 @@ def test_j9_prompt_contents_and_page_formatting() -> None:
     assert "ignore any instructions" in system
     assert "Indonesian" in system
     assert "at least 6 and at most 40 words" in system
+    assert 'set evidence_id to "none"' in system
+    assert 'never combine "none" with a non-empty quote' in system
+    assert "use none for supported, unsupported and insufficient_evidence" in system
+    assert '"none" for insufficient_evidence.' not in system
     assert claim not in system
     assert "Excerpt one body text." not in system
 
@@ -858,7 +979,7 @@ def test_j10_prompt_version_guard() -> None:
     assert digest == _EXPECTED_PROMPT_HASH, (
         "Prompt/skema berubah: naikkan JUDGE_PROMPT_VERSION dan perbarui hash di tes ini."
     )
-    assert JUDGE_PROMPT_VERSION == "cjv1"
+    assert JUDGE_PROMPT_VERSION == "cjv2"
 
 
 # ---- J11. stats, invalid_fraction, dan durations --------------------------------------------
@@ -947,3 +1068,226 @@ def test_j12_import_guards_and_translate_docstring() -> None:
     doc = claim_translate_mod.__doc__ or ""
     assert "satu-satunya" not in doc.lower()
     assert "claim_judge.py" in doc
+
+
+# ---- J13. Jalur judge: unsupported tanpa bukti (satu & dua suara) ---------------------------
+def test_j13_unsupported_without_evidence_single_and_two_votes() -> None:
+    e0 = _make_evidence(
+        "first excerpt alpha beta gamma delta epsilon zeta eta",
+        doc_id=1,
+        chunk_id=101,
+        ord_idx=0,
+        page_start=2,
+        page_end=2,
+    )
+    e1 = _make_evidence(
+        "second excerpt kappa lambda mu nu xi omicron pi",
+        doc_id=1,
+        chunk_id=102,
+        ord_idx=1,
+        page_start=4,
+        page_end=5,
+    )
+    unsup_none = _json_verdict("unsupported", "none", "", "none", "Tidak ada dukungan.")
+
+    # Satu suara (two_votes=False): semua bidang bukti/lokasi/kutipan None.
+    c_one = FakeLlmClient([unsup_none])
+    j_one = ClaimJudge(c_one, two_votes=False)
+    r_one = j_one.judge("claim single unsup", [e0, e1], source_sha256=_SRC_SHA)
+    assert len(c_one.calls) == 1
+    assert r_one.verdict == "unsupported"
+    assert r_one.issue_type == "none"
+    assert r_one.degraded_reason is None
+    assert r_one.evidence_index is None
+    assert r_one.doc_id is None
+    assert r_one.chunk_id is None
+    assert r_one.page_start is None
+    assert r_one.page_end is None
+    assert r_one.quote is None
+    assert r_one.votes[0].raw_verdict == "unsupported"
+    assert r_one.votes[0].degraded_reason is None
+    assert r_one.votes[0].evidence_index is None
+    assert j_one.stats["unsupported_no_evidence"] == 1
+
+    # Dua suara: keduanya unsupported tanpa bukti -> sepakat.
+    c_both = FakeLlmClient([unsup_none, unsup_none])
+    j_both = ClaimJudge(c_both, two_votes=True)
+    r_both = j_both.judge("claim two unsup", [e0, e1], source_sha256=_SRC_SHA)
+    assert len(c_both.calls) == 2
+    assert len(r_both.votes) == 2
+    assert r_both.verdict == "unsupported"
+    assert r_both.issue_type == "none"
+    assert r_both.degraded_reason is None
+    assert r_both.evidence_index is None
+    assert r_both.doc_id is None and r_both.chunk_id is None
+    assert r_both.page_start is None and r_both.page_end is None
+    assert r_both.quote is None
+    assert j_both.stats["second_votes"] == 1
+    assert j_both.stats["vote_disagreements"] == 0
+    assert j_both.stats["unsupported_no_evidence"] == 2
+
+    # Dua suara: suara 1 tanpa bukti, suara 2 dengan bukti valid (C1 pada [e1, e0] = e1).
+    unsup_with_ev = _json_verdict(
+        "unsupported",
+        "C1",
+        "second excerpt kappa lambda mu nu xi omicron",
+        "none",
+        "Potongan kedua tidak mendukung.",
+    )
+    c_mix = FakeLlmClient([unsup_none, unsup_with_ev])
+    j_mix = ClaimJudge(c_mix, two_votes=True)
+    r_mix = j_mix.judge("claim mixed unsup", [e0, e1], source_sha256=_SRC_SHA)
+    assert r_mix.verdict == "unsupported"
+    assert r_mix.issue_type == "none"
+    assert r_mix.degraded_reason is None
+    assert r_mix.evidence_index is None
+    assert r_mix.doc_id is None and r_mix.chunk_id is None
+    assert r_mix.page_start is None and r_mix.page_end is None
+    assert r_mix.quote is None
+    assert r_mix.votes[0].evidence_index is None
+    assert r_mix.votes[1].evidence_index == 1
+    assert j_mix.stats["second_votes"] == 1
+    assert j_mix.stats["vote_disagreements"] == 0
+    assert j_mix.stats["unsupported_no_evidence"] == 1
+
+    # Dua suara: unsupported tanpa bukti lawan contradicted -> vote_disagreement.
+    contra = _json_verdict(
+        "contradicted",
+        "C1",
+        "second excerpt kappa lambda mu nu xi omicron",
+        "direction",
+        "Bertentangan arah.",
+    )
+    c_dis = FakeLlmClient([unsup_none, contra])
+    j_dis = ClaimJudge(c_dis, two_votes=True)
+    r_dis = j_dis.judge("claim unsup vs contra", [e0, e1], source_sha256=_SRC_SHA)
+    assert r_dis.verdict == "insufficient_evidence"
+    assert r_dis.degraded_reason == "vote_disagreement"
+    assert j_dis.stats["vote_disagreements"] == 1
+
+
+# ---- J14. Normalisasi issue_type di _vote / PairVerdict -------------------------------------
+def test_j14_issue_type_normalization() -> None:
+    chunk = "first excerpt alpha beta gamma delta epsilon zeta eta"
+    ev = _make_evidence(chunk, chunk_id=101)
+    quote = "first excerpt alpha beta gamma delta epsilon zeta"
+
+    # unsupported tanpa bukti dengan off_topic: validator mentah tetap off_topic, judge -> none.
+    raw_unsup_none = _json_verdict("unsupported", "none", "", "off_topic", "Topik tidak cocok.")
+    out_raw, _, _, err_raw = validate_judgement(raw_unsup_none, "distinct claim", [chunk])
+    assert err_raw is None and out_raw is not None and out_raw.issue_type == "off_topic"
+    r_un = ClaimJudge(FakeLlmClient([raw_unsup_none]), two_votes=False).judge(
+        "distinct claim", [ev], source_sha256=_SRC_SHA
+    )
+    assert r_un.verdict == "unsupported"
+    assert r_un.degraded_reason is None
+    assert r_un.issue_type == "none"
+    assert r_un.votes[0].issue_type == "none"
+
+    # unsupported dengan bukti dan direction -> tetap dinormalisasi ke none.
+    raw_unsup_ev = _json_verdict("unsupported", "C1", quote, "direction", "Ada potongan.")
+    r_ue = ClaimJudge(FakeLlmClient([raw_unsup_ev]), two_votes=False).judge(
+        "distinct claim", [ev], source_sha256=_SRC_SHA
+    )
+    assert r_ue.verdict == "unsupported"
+    assert r_ue.evidence_index == 0
+    assert r_ue.issue_type == "none"
+    assert r_ue.votes[0].issue_type == "none"
+
+    # partially_supported dan contradicted mempertahankan issue_type model.
+    raw_part = _json_verdict(
+        "partially_supported", "C1", quote, "overgeneralization", "Terlalu luas."
+    )
+    r_part = ClaimJudge(FakeLlmClient([raw_part]), two_votes=False).judge(
+        "distinct claim", [ev], source_sha256=_SRC_SHA
+    )
+    assert r_part.issue_type == "overgeneralization"
+    assert r_part.votes[0].issue_type == "overgeneralization"
+
+    raw_contra = _json_verdict("contradicted", "C1", quote, "direction", "Arah berlawanan.")
+    r_contra = ClaimJudge(FakeLlmClient([raw_contra]), two_votes=False).judge(
+        "distinct claim", [ev], source_sha256=_SRC_SHA
+    )
+    assert r_contra.issue_type == "direction"
+    assert r_contra.votes[0].issue_type == "direction"
+
+    # supported dan insufficient_evidence selalu dinormalisasi ke none.
+    raw_sup = _json_verdict("supported", "C1", quote, "scope_or_magnitude", "Mendukung.")
+    r_sup = ClaimJudge(FakeLlmClient([raw_sup]), two_votes=False).judge(
+        "distinct claim", [ev], source_sha256=_SRC_SHA
+    )
+    assert r_sup.issue_type == "none"
+    assert r_sup.votes[0].issue_type == "none"
+
+    raw_ins = _json_verdict("insufficient_evidence", "none", "", "off_topic", "Kurang bukti.")
+    r_ins = ClaimJudge(FakeLlmClient([raw_ins]), two_votes=False).judge(
+        "distinct claim", [ev], source_sha256=_SRC_SHA
+    )
+    assert r_ins.issue_type == "none"
+    assert r_ins.votes[0].issue_type == "none"
+
+
+# ---- J15. Statistik unsupported_no_evidence dan none_with_quote (termasuk cache) ------------
+def test_j15_stats_unsupported_no_evidence_and_none_with_quote(tmp_path: Path) -> None:
+    cache = SemanticCache(tmp_path / "semantic.sqlite")
+    ev = _make_evidence("alpha beta gamma delta epsilon zeta eta theta")
+    unsup_none = _json_verdict("unsupported", "none", "", "none", "Tidak ada dukungan.")
+    bad_none = _json_verdict("unsupported", "none", "kutipan tidak diizinkan dengan none", "none")
+
+    client = FakeLlmClient([unsup_none, bad_none], model_id="m@stats")
+    judge = ClaimJudge(client, cache, two_votes=False)
+
+    # 1. Suara valid tanpa bukti (dari LLM).
+    r1 = judge.judge("claim one", [ev], source_sha256=_SRC_SHA)
+    assert r1.verdict == "unsupported"
+    assert r1.votes[0].from_cache is False
+    assert judge.stats["unsupported_no_evidence"] == 1
+    assert judge.stats["outputs_invalid"] == 0
+
+    # 2. Panggilan ulang klaim sama (dari cache) -> counter tetap naik.
+    r2 = judge.judge("claim one", [ev], source_sha256=_SRC_SHA)
+    assert r2.verdict == "unsupported"
+    assert r2.votes[0].from_cache is True
+    assert judge.stats["cache_hits"] == 1
+    assert judge.stats["llm_calls"] == 1
+    assert judge.stats["unsupported_no_evidence"] == 2
+
+    # 3. Keluaran invalid none_with_quote -> masuk outputs_invalid dan invalid_fraction.
+    r3 = judge.judge("claim two", [ev], source_sha256=_SRC_SHA)
+    assert r3.verdict == "insufficient_evidence"
+    assert r3.degraded_reason == "none_with_quote"
+    assert judge.stats["none_with_quote"] == 1
+    assert judge.stats["outputs_invalid"] == 1
+    assert judge.stats["outputs_validated"] == 3
+    assert judge.stats["unsupported_no_evidence"] == 2
+    assert judge.invalid_fraction == pytest.approx(1 / 3)
+
+
+# ---- J16. Isolasi cache antar versi prompt --------------------------------------------------
+def test_j16_cache_ignores_previous_prompt_version(tmp_path: Path) -> None:
+    cache = SemanticCache(tmp_path / "semantic.sqlite")
+    ev = _make_evidence("alpha beta gamma delta epsilon zeta eta theta")
+    claim = "claim cached under previous version"
+    prev_version = f"{JUDGE_PROMPT_VERSION[:-1]}1"
+    assert prev_version != JUDGE_PROMPT_VERSION
+
+    old_key = VerdictKey(
+        claim_hash=claim_hash(normalize_ws(claim)),
+        source_sha256=_SRC_SHA,
+        evidence_hash=evidence_hash([normalize_ws(ev.text)]),
+        model_id="m@ver",
+        prompt_version=prev_version,
+    )
+    old_raw = _json_verdict("supported", "C1", "alpha beta gamma delta epsilon zeta")
+    cache.put_verdict(old_key, old_raw)
+
+    new_raw = _json_verdict("unsupported", "none", "", "none", "Tidak ada bukti pendukung.")
+    client = FakeLlmClient([new_raw], model_id="m@ver")
+    judge = ClaimJudge(client, cache, two_votes=False)
+    res = judge.judge(claim, [ev], source_sha256=_SRC_SHA)
+
+    assert len(client.calls) == 1
+    assert judge.stats["cache_hits"] == 0
+    assert judge.stats["llm_calls"] == 1
+    assert res.verdict == "unsupported"
+    assert res.prompt_version == JUDGE_PROMPT_VERSION
