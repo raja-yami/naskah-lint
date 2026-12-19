@@ -1,4 +1,4 @@
-"""Tes scripts/eval_verdict.py (E1-E21; klien palsu & berkas sintetis, tanpa jaringan)."""
+"""Tes scripts/eval_verdict.py (E1-E34; klien/transport palsu & berkas sintetis, tanpa jaringan)."""
 
 from __future__ import annotations
 
@@ -12,11 +12,12 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import httpx
 import pytest
 import yaml
 from pydantic import ValidationError
 
-from naskah_lint.llm.client import LlmError, LlmHealth
+from naskah_lint.llm.client import LlmError, LlmHealth, LlmUnavailable
 from naskah_lint.storage.refs_index import RefsIndex, StoredChunk
 from naskah_lint.storage.refs_indexer import RefsIndexer
 from naskah_lint.storage.refs_resolver import Resolution
@@ -1277,3 +1278,956 @@ def test_e21_v_pair_by_language_category() -> None:
             pbl["satu_bahasa"]["counts"][v] + pbl["lintas_bahasa"]["counts"][v]
             == j6["by_set"]["V-pair"]["counts"][v]
         )
+
+
+# ---- E22: RecordingGateway usage, length_cut, ctx_pressure, p90 -------------------------------
+def test_e22_recording_gateway_usage_length_cut_and_ctx_pressure() -> None:
+    gw_cls = ev._make_recording_gateway_class()
+    responses: list[dict[str, Any]] = [
+        {
+            "message": {"content": "{}"},
+            "prompt_eval_count": 100,
+            "prompt_eval_cached_count": 40,
+            "eval_count": 20,
+            "done_reason": "stop",
+        },
+        # Tanpa kolom usage sama sekali
+        {"message": {"content": "{}"}},
+        # done_reason length dan batas ctx_pressure: 3796 + 300 == 4096 -> True
+        {
+            "message": {"content": "{}"},
+            "prompt_eval_count": 3796,
+            "eval_count": 300,
+            "done_reason": "length",
+        },
+        # Satu kurang: 3795 + 300 == 4095 < 4096 -> False; done_reason tak dikenal -> None
+        {
+            "message": {"content": "{}"},
+            "prompt_eval_count": 3795,
+            "eval_count": 300,
+            "done_reason": "unknown_reason",
+        },
+    ]
+    call_idx = 0
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal call_idx
+        body = responses[call_idx]
+        call_idx += 1
+        return httpx.Response(200, json=body)
+
+    recorder = ev.CallRecorder()
+    gw = gw_cls(
+        "http://127.0.0.1:11434",
+        allow_remote=False,
+        timeout=30.0,
+        role="judge",
+        recorder=recorder,
+        transport=httpx.MockTransport(_handler),
+    )
+    payload: dict[str, Any] = {
+        "messages": [
+            {"role": "system", "content": "12345"},
+            {"role": "user", "content": "abcdef"},
+        ],
+        "options": {"num_ctx": 4096, "num_predict": 300},
+    }
+    recorder.set_context(mode="end-to-end", set_name="V-proxy", item_id="g1")
+    for _ in range(len(responses)):
+        gw.post_json("/api/chat", payload)
+
+    assert len(recorder.calls) == 4
+    c0, c1, c2, c3 = recorder.calls
+    assert c0["seq"] == 1
+    assert c0["role"] == "judge"
+    assert c0["mode"] == "end-to-end"
+    assert c0["set"] == "V-proxy"
+    assert c0["id"] == "g1"
+    assert c0["outcome"] == "ok"
+    assert c0["duration_s"] >= 0
+    assert c0["prompt_chars"] == 11
+    assert c0["num_ctx"] == 4096
+    assert c0["num_predict"] == 300
+    assert c0["prompt_eval_count"] == 100
+    assert c0["prompt_eval_cached_count"] == 40
+    assert c0["eval_count"] == 20
+    assert c0["done_reason"] == "stop"
+    assert c0["length_cut"] is False
+    assert c0["ctx_pressure"] is False
+
+    # Respons tanpa usage
+    assert c1["prompt_eval_count"] is None
+    assert c1["prompt_eval_cached_count"] is None
+    assert c1["eval_count"] is None
+    assert c1["done_reason"] is None
+    assert c1["length_cut"] is None
+    assert c1["ctx_pressure"] is None
+
+    # Batas ctx_pressure & length_cut
+    assert c2["length_cut"] is True
+    assert c2["ctx_pressure"] is True
+    assert c3["done_reason"] is None
+    assert c3["length_cut"] is None
+    assert c3["ctx_pressure"] is False
+
+    summary = recorder.summarize()["judge|end-to-end|V-proxy"]
+    assert summary["n_calls"] == 4
+    assert summary["n_ok"] == 4
+    assert summary["n_timeout"] == 0
+    assert summary["n_error"] == 0
+    assert summary["n_unavailable"] == 0
+    assert summary["n_length_cut"] == 1
+    assert summary["n_ctx_pressure"] == 1
+    assert summary["n_usage_missing"] == 1
+    assert summary["p90_s"] is not None
+    assert summary["max_s"] is not None
+
+
+# ---- E23: Dua timeout beruntun membuka breaker ------------------------------------------------
+def test_e23_recording_gateway_consecutive_timeouts_open_breaker() -> None:
+    gw_cls = ev._make_recording_gateway_class()
+
+    def _timeout(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("simulated timeout", request=request)
+
+    recorder = ev.CallRecorder()
+    gw = gw_cls(
+        "http://127.0.0.1:11434",
+        allow_remote=False,
+        timeout=5.0,
+        max_failures=2,
+        role="judge_gold",
+        recorder=recorder,
+        transport=httpx.MockTransport(_timeout),
+    )
+    payload: dict[str, Any] = {"messages": [{"role": "user", "content": "hi"}], "options": {}}
+    recorder.set_context(mode="gold-evidence", set_name="V-proxy", item_id="g1")
+
+    with pytest.raises(LlmError):
+        gw.post_json("/api/chat", payload)
+    with pytest.raises(LlmError):
+        gw.post_json("/api/chat", payload)
+    with pytest.raises(LlmUnavailable):
+        gw.post_json("/api/chat", payload)
+
+    assert [c["outcome"] for c in recorder.calls] == ["timeout", "timeout", "unavailable"]
+    gw_stat = recorder.gateway_summary()["judge_gold"]
+    assert gw_stat["requests"] == 2
+    assert gw_stat["errors"] == 2
+    assert gw_stat["max_failures"] == 2
+    assert gw_stat["stopped"] is True
+    assert gw_stat["stopped_category"] == "timeouts"
+    assert gw_stat["max_consecutive_timeouts"] == 2
+
+
+# ---- E24: ConnectError, HTTP 500, dan reset timeout beruntun ----------------------------------
+def test_e24_recording_gateway_connect_error_http500_and_reset() -> None:
+    gw_cls = ev._make_recording_gateway_class()
+
+    # Bagian 1: ConnectError -> unavailable & stopped_category="unavailable"
+    def _conn_err(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    rec1 = ev.CallRecorder()
+    gw1 = gw_cls(
+        "http://127.0.0.1:11434",
+        allow_remote=False,
+        role="judge",
+        recorder=rec1,
+        transport=httpx.MockTransport(_conn_err),
+    )
+    with pytest.raises(LlmUnavailable):
+        gw1.post_json("/api/chat", {"messages": []})
+    assert rec1.calls[0]["outcome"] == "unavailable"
+    assert rec1.gateway_summary()["judge"]["stopped"] is True
+    assert rec1.gateway_summary()["judge"]["stopped_category"] == "unavailable"
+
+    # Bagian 2: HTTP 500 -> error, gateway tidak stop; timeout -> ok -> timeout mereset counter
+    step = 0
+
+    def _mixed(request: httpx.Request) -> httpx.Response:
+        nonlocal step
+        step += 1
+        if step == 1:
+            return httpx.Response(500, json={"error": "server exploded"})
+        if step in {2, 4}:
+            raise httpx.ReadTimeout("slow", request=request)
+        return httpx.Response(200, json={"message": {"content": "{}"}})
+
+    rec2 = ev.CallRecorder()
+    gw2 = gw_cls(
+        "http://127.0.0.1:11434",
+        allow_remote=False,
+        max_failures=2,
+        role="judge",
+        recorder=rec2,
+        transport=httpx.MockTransport(_mixed),
+    )
+    with pytest.raises(LlmError):
+        gw2.post_json("/api/chat", {"messages": []})
+    assert rec2.calls[0]["outcome"] == "error"
+    assert rec2.gateway_summary()["judge"]["stopped"] is False
+
+    with pytest.raises(LlmError):
+        gw2.post_json("/api/chat", {"messages": []})
+    gw2.post_json("/api/chat", {"messages": []})
+    with pytest.raises(LlmError):
+        gw2.post_json("/api/chat", {"messages": []})
+
+    assert [c["outcome"] for c in rec2.calls] == ["error", "timeout", "ok", "timeout"]
+    stat2 = rec2.gateway_summary()["judge"]
+    assert stat2["stopped"] is False
+    assert stat2["max_consecutive_timeouts"] == 1
+
+
+# ---- E25: Tidak ada teks sentinel pada rekaman/JSON/terminal ----------------------------------
+def test_e25_no_text_leak_in_recorder_and_json(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gw_cls = ev._make_recording_gateway_class()
+    sentinel_msg = "SENTINEL_MSG_TEXT_9988"
+    sentinel_err = "SENTINEL_ERR_BODY_7766"
+
+    def _err500(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, json={"error": sentinel_err})
+
+    recorder = ev.CallRecorder()
+    gw = gw_cls(
+        "http://127.0.0.1:11434",
+        allow_remote=False,
+        role="judge",
+        recorder=recorder,
+        transport=httpx.MockTransport(_err500),
+    )
+    with pytest.raises(LlmError):
+        gw.post_json(
+            "/api/chat",
+            {"messages": [{"role": "user", "content": sentinel_msg}], "options": {}},
+        )
+    serialized = json.dumps(
+        {
+            "llm_calls": recorder.calls,
+            "llm_summary": recorder.summarize(),
+            "gateway": recorder.gateway_summary(),
+        }
+    )
+    assert sentinel_msg not in serialized
+    assert sentinel_err not in serialized
+
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path, claim_sentinel=sentinel_msg)
+    out = tmp_path / "e25.json"
+
+    def _boom_with_sentinel(system: str, user: str, schema: dict[str, Any], idx: int) -> str:
+        if "search query" in system:
+            return json.dumps({"query": "anaerobic fermentation yeast biomass bioethanol"})
+        raise LlmError(f"boom {sentinel_err}")
+
+    code = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev"),
+            "--judge-model",
+            "fake-judge",
+            "--pairs",
+            "2",
+            "--out",
+            str(out),
+        ],
+        client_factory=lambda **kw: FakeClientNoTemp(
+            seed=kw["seed"], responder=_boom_with_sentinel
+        ),
+    )
+    assert code == 3
+    raw_json = out.read_text(encoding="utf-8")
+    captured = capsys.readouterr()
+    for sentinel in (sentinel_msg, sentinel_err):
+        assert sentinel not in raw_json
+        assert sentinel not in captured.out
+        assert sentinel not in captured.err
+
+
+# ---- E26: --llm-timeout bawaan, validasi, peringatan ------------------------------------------
+@pytest.mark.parametrize("bad_timeout", ["0", "-5", "nan", "inf", "-inf", "3600.1"])
+def test_e26_llm_timeout_validation_and_default(tmp_path: Path, bad_timeout: str) -> None:
+    from naskah_lint.llm.gateway import DEFAULT_TIMEOUT
+
+    assert ev.DEFAULT_LLM_TIMEOUT_S == DEFAULT_TIMEOUT
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+    code = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--judge-model",
+            "m",
+            f"--llm-timeout={bad_timeout}",
+            "--check",
+        ]
+    )
+    assert code == 2
+
+
+def test_e26_llm_timeout_non_default_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+    out_def = tmp_path / "def.json"
+    code_def = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev_def"),
+            "--judge-model",
+            "fake-judge",
+            "--pairs",
+            "2",
+            "--out",
+            str(out_def),
+        ],
+        client_factory=lambda **kw: FakeClientNoTemp(seed=kw["seed"]),
+    )
+    assert code_def == 0
+    capsys.readouterr()
+    data_def = json.loads(out_def.read_text(encoding="utf-8"))
+    assert data_def["run"]["llm_timeout_s"] == ev.DEFAULT_LLM_TIMEOUT_S
+    assert data_def["run"]["llm_timeout_is_default"] is True
+    assert data_def["run"]["warnings"] == []
+    assert data_def["run"]["calls_recorded"] is False
+
+    out_custom = tmp_path / "custom.json"
+    code_custom = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev_custom"),
+            "--judge-model",
+            "fake-judge",
+            "--pairs",
+            "2",
+            "--llm-timeout",
+            "240.0",
+            "--out",
+            str(out_custom),
+        ],
+        client_factory=lambda **kw: FakeClientNoTemp(seed=kw["seed"]),
+    )
+    assert code_custom == 0
+    stdout_custom = capsys.readouterr().out
+    data_custom = json.loads(out_custom.read_text(encoding="utf-8"))
+    assert data_custom["invalid_run"] is False
+    assert data_custom["run"]["llm_timeout_s"] == 240.0
+    assert data_custom["run"]["llm_timeout_is_default"] is False
+    assert "llm_timeout_non_default" in data_custom["run"]["warnings"]
+    assert "non-bawaan" in stdout_custom
+
+
+# ---- E27: J4 mengecualikan unsupported tanpa bukti & none_with_quote gagal --------------------
+def test_e27_j4_unsupported_without_evidence_and_none_with_quote() -> None:
+    assert "none_with_quote" in ev.GROUNDING_REASONS
+    rows = [
+        {
+            "votes": [
+                # Dikecualikan dari penyebut
+                {"raw_verdict": "unsupported", "degraded_reason": None, "evidence_index": None},
+                # Masuk penyebut & lulus
+                {"raw_verdict": "unsupported", "degraded_reason": None, "evidence_index": 0},
+                # Masuk penyebut & gagal (none_with_quote)
+                {
+                    "raw_verdict": "unsupported",
+                    "degraded_reason": "none_with_quote",
+                    "evidence_index": None,
+                },
+                # Dict lama tanpa kunci evidence_index tetap masuk penyebut & lulus
+                {"raw_verdict": "unsupported", "degraded_reason": None},
+                # Struktural tetap terpisah
+                {"raw_verdict": None, "degraded_reason": "invalid_json"},
+            ]
+        }
+    ]
+    res = ev.eval_j4(rows)
+    assert res["n"] == 3
+    assert res["passed"] == 2
+    assert res["unsupported_without_evidence"] == 1
+    assert res["structural_failures"] == 1
+    assert res["structural_by_reason"] == {"invalid_json": 1}
+    assert res["status"] == "GAGAL"
+
+
+# ---- E28: votes memuat evidence_index & stats memuat kunci cjv2 -------------------------------
+def test_e28_votes_evidence_index_and_judge_stats_keys(tmp_path: Path) -> None:
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+    out = tmp_path / "e28.json"
+
+    def _responder(system: str, user: str, schema: dict[str, Any], idx: int) -> str:
+        if "search query" in system:
+            if "in English" in system:
+                return json.dumps({"query": "anaerobic fermentation yeast biomass bioethanol"})
+            return json.dumps({"query": "fermentasi anaerobik ragi biomassa bioetanol"})
+        return json.dumps(
+            {
+                "verdict": "unsupported",
+                "evidence_id": "none",
+                "evidence_quote": "",
+                "issue_type": "none",
+                "reason": "tidak didukung bukti",
+            }
+        )
+
+    code = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev"),
+            "--judge-model",
+            "fake-judge",
+            "--pairs",
+            "2",
+            "--out",
+            str(out),
+        ],
+        client_factory=lambda **kw: FakeClientNoTemp(seed=kw["seed"], responder=_responder),
+    )
+    assert code == 0
+    data = json.loads(out.read_text(encoding="utf-8"))
+    for key in ("none_with_quote", "unsupported_no_evidence"):
+        assert key in data["stats"]["judge_e2e"]
+        assert key in data["stats"]["judge_gold"]
+    votes_seen = [v for item in data["items"] for v in item["votes"]]
+    assert votes_seen
+    assert all("evidence_index" in v for v in votes_seen)
+    assert any(
+        v["raw_verdict"] == "unsupported" and v["evidence_index"] is None for v in votes_seen
+    )
+    assert data["criteria"]["J4"]["unsupported_without_evidence"] > 0
+
+
+# ---- E29: info.findings_without_evidence, v_pair_unsupported, dan J7 tak berubah --------------
+def test_e29_info_findings_without_evidence_v_pair_unsupported_and_j7_unchanged(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    items = [
+        {
+            "id": "p1",
+            "set": "V-proxy",
+            "label": "supported",
+            "verdict": "unsupported",
+            "votes": [{"evidence_index": None}],
+        },
+        {
+            "id": "p2",
+            "set": "V-proxy",
+            "label": "supported",
+            "verdict": "unsupported",
+            "votes": [{"evidence_index": 0}],
+        },
+        {
+            "id": "p3",
+            "set": "V-proxy",
+            "label": "supported",
+            "verdict": "contradicted",
+            "votes": [{"evidence_index": 0}],
+        },
+        {
+            "id": "pair:1",
+            "set": "V-pair",
+            "label": "insufficient_evidence",
+            "language_category": "satu_bahasa",
+            "verdict": "unsupported",
+            "votes": [{"evidence_index": None}],
+        },
+        {
+            "id": "pair:2",
+            "set": "V-pair",
+            "label": "insufficient_evidence",
+            "language_category": "lintas_bahasa",
+            "verdict": "unsupported",
+            "votes": [{"evidence_index": 1}],
+        },
+        {
+            "id": "pair:3",
+            "set": "V-pair",
+            "label": "insufficient_evidence",
+            "language_category": "lintas_bahasa",
+            "verdict": "insufficient_evidence",
+            "votes": [{"evidence_index": None}],
+        },
+    ]
+    fwe = ev.compute_findings_without_evidence(items)
+    assert fwe["unsupported_without_evidence"] == 2
+    assert fwe["unsupported_with_evidence"] == 2
+    assert fwe["other_findings"] == 1
+    assert fwe["by_set"]["V-proxy"]["by_label"]["supported"][
+        "unsupported_without_evidence_ids"
+    ] == ["p1"]
+    vpu = ev.compute_v_pair_unsupported(items)
+    assert vpu["n"] == 3
+    assert vpu["unsupported"] == 2
+    assert vpu["unsupported_without_evidence"] == 1
+    assert vpu["unsupported_ids"] == ["pair:1", "pair:2"]
+    assert vpu["by_language"]["satu_bahasa"] == {
+        "n": 1,
+        "unsupported": 1,
+        "unsupported_without_evidence": 1,
+        "unsupported_ids": ["pair:1"],
+    }
+    assert vpu["by_language"]["lintas_bahasa"] == {
+        "n": 2,
+        "unsupported": 1,
+        "unsupported_without_evidence": 0,
+        "unsupported_ids": ["pair:2"],
+    }
+    # J7 tetap hanya menghitung supported dan contradicted
+    assert ev.eval_j7(items)["value"] == 0
+    assert ev.eval_j7(items)["status"] == "LULUS"
+
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+    out = tmp_path / "e29.json"
+    assert (
+        ev.main(
+            [
+                "--gold",
+                str(gold_path),
+                "--config",
+                str(cfg_path),
+                "--base-dir",
+                str(base),
+                "--eval-dir",
+                str(tmp_path / "ev"),
+                "--judge-model",
+                "fake-judge",
+                "--pairs",
+                "2",
+                "--out",
+                str(out),
+            ],
+            client_factory=lambda **kw: FakeClientNoTemp(seed=kw["seed"]),
+        )
+        == 0
+    )
+    stdout = capsys.readouterr().out
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert "findings_without_evidence" in data["info"]
+    assert "v_pair_unsupported" in data["info"]
+    assert "findings_without_evidence" in data["diagnostic_gold_evidence"]["info"]
+    assert "INFO unsupported_tanpa_bukti=" in stdout
+    assert "INFO V-pair unsupported=" in stdout
+
+
+# ---- E30: Isolasi mode gold-evidence ----------------------------------------------------------
+def test_e30_gold_isolation_partial_aborted_and_e2e_unchanged(tmp_path: Path) -> None:
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+
+    def _ok_resp(system: str, user: str, schema: dict[str, Any], idx: int) -> str:
+        if "search query" in system:
+            return json.dumps({"query": "anaerobic fermentation yeast biomass bioethanol"})
+        return json.dumps(
+            {
+                "verdict": "insufficient_evidence",
+                "evidence_id": "none",
+                "evidence_quote": "",
+                "issue_type": "none",
+                "reason": "ok",
+            }
+        )
+
+    def _partial_gold(system: str, user: str, schema: dict[str, Any], idx: int) -> str:
+        if idx == 1:
+            raise LlmError("single gold timeout")
+        return _ok_resp(system, user, schema, idx)
+
+    def _make_factory_a(**kw: Any) -> Any:
+        if kw["role"] == "judge_gold":
+            return FakeClientNoTemp(seed=kw["seed"], responder=_partial_gold)
+        return FakeClientNoTemp(seed=kw["seed"], responder=_ok_resp)
+
+    # (a) LlmError biasa pada sebagian pasangan gold -> exit 0, status partial
+    out_a = tmp_path / "e30a.json"
+    code_a = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev_a"),
+            "--judge-model",
+            "fake-judge",
+            "--pairs",
+            "2",
+            "--out",
+            str(out_a),
+        ],
+        client_factory=_make_factory_a,
+    )
+    assert code_a == 0
+    data_a = json.loads(out_a.read_text(encoding="utf-8"))
+    assert data_a["invalid_run"] is False
+    assert "gold_evidence_llm_error" in data_a["diagnostic_warnings"]
+    diag_a = data_a["diagnostic_gold_evidence"]
+    assert diag_a["status"] == "partial"
+    assert diag_a["n_excluded"] == 1
+    assert diag_a["not_run_ids"] == []
+    gold_items_a = [r for r in data_a["items"] if r["mode"] == "gold-evidence"]
+    excluded_a = [r for r in gold_items_a if r.get("excluded_from_diagnostic")]
+    assert len(excluded_a) == 1
+    assert diag_a["J5"]["n"] + 1 == len([r for r in gold_items_a if r["set"] == "V-proxy"])
+
+    # (b) LlmUnavailable pada gold -> berhenti, sisa not_run_ids, status aborted, exit 0 (both)
+    def _unavail_gold(system: str, user: str, schema: dict[str, Any], idx: int) -> str:
+        if idx == 2:
+            raise LlmUnavailable("breaker open")
+        return _ok_resp(system, user, schema, idx)
+
+    def _make_factory_b(**kw: Any) -> Any:
+        if kw["role"] == "judge_gold":
+            return FakeClientNoTemp(seed=kw["seed"], responder=_unavail_gold)
+        return FakeClientNoTemp(seed=kw["seed"], responder=_ok_resp)
+
+    out_b = tmp_path / "e30b.json"
+    code_b = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev_b"),
+            "--judge-model",
+            "fake-judge",
+            "--pairs",
+            "2",
+            "--out",
+            str(out_b),
+        ],
+        client_factory=_make_factory_b,
+    )
+    assert code_b == 0
+    data_b = json.loads(out_b.read_text(encoding="utf-8"))
+    assert data_b["invalid_run"] is False
+    assert "gold_evidence_llm_error" in data_b["diagnostic_warnings"]
+    diag_b = data_b["diagnostic_gold_evidence"]
+    assert diag_b["status"] == "aborted"
+    assert diag_b["n_run"] == 1
+    assert len(diag_b["not_run_ids"]) == 5
+    gold_items_b = [r for r in data_b["items"] if r["mode"] == "gold-evidence"]
+    assert len(gold_items_b) == 1
+    assert all(r["degraded_reason"] != "llm_error" for r in gold_items_b)
+
+    # (c) LlmError pada e2e -> judge_llm_error di invalid_reasons, exit 3
+    def _e2e_err(system: str, user: str, schema: dict[str, Any], idx: int) -> str:
+        if "search query" in system:
+            return json.dumps({"query": "anaerobic fermentation yeast biomass bioethanol"})
+        raise LlmError("e2e fail")
+
+    def _make_factory_c(**kw: Any) -> Any:
+        if kw["role"] == "judge":
+            return FakeClientNoTemp(seed=kw["seed"], responder=_e2e_err)
+        return FakeClientNoTemp(seed=kw["seed"], responder=_ok_resp)
+
+    out_c = tmp_path / "e30c.json"
+    code_c = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev_c"),
+            "--judge-model",
+            "fake-judge",
+            "--pairs",
+            "2",
+            "--out",
+            str(out_c),
+        ],
+        client_factory=_make_factory_c,
+    )
+    assert code_c == 3
+    assert "judge_llm_error" in json.loads(out_c.read_text(encoding="utf-8"))["invalid_reasons"]
+
+    # (d) --mode gold-evidence dengan status aborted -> gold_evidence_aborted, exit 3
+    out_d = tmp_path / "e30d.json"
+    code_d = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev_d"),
+            "--mode",
+            "gold-evidence",
+            "--judge-model",
+            "fake-judge",
+            "--pairs",
+            "2",
+            "--out",
+            str(out_d),
+        ],
+        client_factory=_make_factory_b,
+    )
+    assert code_d == 3
+    data_d = json.loads(out_d.read_text(encoding="utf-8"))
+    assert "gold_evidence_aborted" in data_d["invalid_reasons"]
+
+    # (e) hash berubah -> tetap exit 3
+    out_e = tmp_path / "e30e.json"
+
+    def _mutate() -> None:
+        cfg_path.write_text(cfg_path.read_text(encoding="utf-8") + "\n# mut\n", encoding="utf-8")
+
+    code_e = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev_e"),
+            "--judge-model",
+            "fake-judge",
+            "--pairs",
+            "2",
+            "--out",
+            str(out_e),
+        ],
+        client_factory=lambda **kw: FakeClientNoTemp(seed=kw["seed"]),
+        hash_hook=_mutate,
+    )
+    assert code_e == 3
+    assert "input_hash_changed" in json.loads(out_e.read_text(encoding="utf-8"))["invalid_reasons"]
+
+
+# ---- E31: Klien gold terpisah & kegagalan health klien gold -----------------------------------
+def test_e31_separate_gold_client_and_health_failure(tmp_path: Path) -> None:
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+
+    roles_both: list[str] = []
+
+    def _factory_both(**kw: Any) -> Any:
+        roles_both.append(kw["role"])
+        return FakeClientNoTemp(seed=kw["seed"])
+
+    out_both = tmp_path / "both.json"
+    assert (
+        ev.main(
+            [
+                "--gold",
+                str(gold_path),
+                "--config",
+                str(cfg_path),
+                "--base-dir",
+                str(base),
+                "--eval-dir",
+                str(tmp_path / "ev_both"),
+                "--mode",
+                "both",
+                "--judge-model",
+                "fake-judge",
+                "--pairs",
+                "2",
+                "--out",
+                str(out_both),
+            ],
+            client_factory=_factory_both,
+        )
+        == 0
+    )
+    assert roles_both == ["judge", "translator", "judge_gold"]
+
+    roles_e2e: list[str] = []
+
+    def _factory_e2e(**kw: Any) -> Any:
+        roles_e2e.append(kw["role"])
+        return FakeClientNoTemp(seed=kw["seed"])
+
+    out_e2e = tmp_path / "e2e.json"
+    assert (
+        ev.main(
+            [
+                "--gold",
+                str(gold_path),
+                "--config",
+                str(cfg_path),
+                "--base-dir",
+                str(base),
+                "--eval-dir",
+                str(tmp_path / "ev_e2e"),
+                "--mode",
+                "end-to-end",
+                "--judge-model",
+                "fake-judge",
+                "--pairs",
+                "2",
+                "--out",
+                str(out_e2e),
+            ],
+            client_factory=_factory_e2e,
+        )
+        == 0
+    )
+    assert roles_e2e == ["judge", "translator"]
+
+    # Kegagalan health klien gold -> peringatan diagnostik aborted, e2e tetap valid (exit 0)
+    def _factory_gold_down(**kw: Any) -> Any:
+        if kw["role"] == "judge_gold":
+            return FakeClientNoTemp(seed=kw["seed"], usable=False)
+        return FakeClientNoTemp(seed=kw["seed"])
+
+    out_down = tmp_path / "down.json"
+    code_down = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev_down"),
+            "--mode",
+            "both",
+            "--judge-model",
+            "fake-judge",
+            "--pairs",
+            "2",
+            "--out",
+            str(out_down),
+        ],
+        client_factory=_factory_gold_down,
+    )
+    assert code_down == 0
+    data_down = json.loads(out_down.read_text(encoding="utf-8"))
+    assert data_down["invalid_run"] is False
+    assert "judge_gold_health_unusable" in data_down["diagnostic_warnings"]
+    assert data_down["diagnostic_gold_evidence"]["status"] == "aborted"
+    assert data_down["diagnostic_gold_evidence"]["n_run"] == 0
+    assert len(data_down["diagnostic_gold_evidence"]["not_run_ids"]) == 6
+
+
+# ---- E32: Kode keluar 2 dan 3 serta penulisan berkas pada kode 3 ------------------------------
+def test_e32_exit_codes_and_json_written_on_exit_3(tmp_path: Path) -> None:
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+    assert ev.main(["--gold", str(gold_path), "--config", str(cfg_path)]) == 2
+
+    out_invalid = tmp_path / "invalid.json"
+
+    def _factory_judge_down(**kw: Any) -> Any:
+        if kw["role"] == "judge":
+            return FakeClientNoTemp(seed=kw["seed"], usable=False)
+        return FakeClientNoTemp(seed=kw["seed"])
+
+    code = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev"),
+            "--judge-model",
+            "fake-judge",
+            "--pairs",
+            "2",
+            "--out",
+            str(out_invalid),
+        ],
+        client_factory=_factory_judge_down,
+    )
+    assert code == 3
+    assert out_invalid.is_file()
+    data = json.loads(out_invalid.read_text(encoding="utf-8"))
+    assert data["schema_version"] == 2
+    assert data["invalid_run"] is True
+    assert "judge_health_unusable" in data["invalid_reasons"]
+    for key in ("diagnostic_warnings", "info", "llm_calls", "llm_summary", "gateway"):
+        assert key in data
+
+
+# ---- E33: schema_version == 2 dan docstring cjv2 ----------------------------------------------
+def test_e33_schema_version_2_and_cjv2_docstring(tmp_path: Path) -> None:
+    assert ev.SCHEMA_VERSION == 2
+    assert ev.__doc__ is not None
+    assert "cjv2" in ev.__doc__
+    assert ("cjv" + "1") not in ev.__doc__
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+    out = tmp_path / "schema.json"
+    assert (
+        ev.main(
+            [
+                "--gold",
+                str(gold_path),
+                "--config",
+                str(cfg_path),
+                "--base-dir",
+                str(base),
+                "--eval-dir",
+                str(tmp_path / "ev"),
+                "--judge-model",
+                "fake-judge",
+                "--pairs",
+                "2",
+                "--out",
+                str(out),
+            ],
+            client_factory=lambda **kw: FakeClientNoTemp(seed=kw["seed"]),
+        )
+        == 0
+    )
+    assert json.loads(out.read_text(encoding="utf-8"))["schema_version"] == 2
+
+
+# ---- E34: Subprocess import guard & lazy gateway subclass -------------------------------------
+def test_e34_import_guard_and_lazy_gateway_subclass() -> None:
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+    code = (
+        "import importlib.util, sys;"
+        f"s = importlib.util.spec_from_file_location('ev_lazy', {str(SCRIPT_EV)!r});"
+        "m = importlib.util.module_from_spec(s); sys.modules['ev_lazy'] = m;"
+        "s.loader.exec_module(m);"
+        "llm_mods = [n for n in sys.modules if n.startswith('naskah_lint.llm')];"
+        "has_cls = hasattr(m, 'RecordingGateway');"
+        "cache_size = m._make_recording_gateway_class.cache_info().currsize;"
+        "assert not llm_mods, llm_mods;"
+        "assert not has_cls;"
+        "assert cache_size == 0, cache_size;"
+        "print('ok')"
+    )
+    res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+    assert res.returncode == 0, res.stdout + res.stderr

@@ -1,4 +1,4 @@
-"""Alat pengembang untuk mengevaluasi vonis ``ClaimJudge`` (``cjv1``) terhadap empat himpunan.
+"""Alat pengembang evaluasi vonis ``ClaimJudge`` (kontrak ``cjv2``) terhadap empat himpunan.
 
 Himpunan yang didukung:
 - ``V-proxy``: 37 butir gold (label dari ``proxy_labels`` di berkas konfigurasi).
@@ -16,7 +16,25 @@ Mode:
 - ``gold-evidence`` (diagnostik, tidak sebanding): bukti dibangun dari potongan indeks yang
   memuat ``gold_anchor`` (lebih dulu) lalu irisan ``gold_pages`` (maks 4 potongan). Tiap
   ``Evidence`` berasal dari SATU potongan (bukan jendela retriever), sehingga hasil mode ini
-  TIDAK sebanding dengan ``end-to-end`` dan ditampilkan tanpa label LULUS/GAGAL.
+  TIDAK sebanding dengan ``end-to-end`` dan ditampilkan tanpa label LULUS/GAGAL. Mode ini
+  dijalankan pada klien/gateway ketiga yang terpisah (``role="judge_gold"``); kegagalannya
+  dicatat di ``diagnostic_warnings`` dengan status ``ok``/``partial``/``aborted`` tanpa
+  membatalkan validitas mode ``end-to-end`` (kecuali bila ``--mode gold-evidence`` berstatus
+  ``aborted``).
+
+Fitur evaluasi & ekspor (skema JSON v2):
+- Ekspor per panggilan LLM (``llm_calls``, ``llm_summary``, ``gateway``) melalui subclass
+  ``LlmGateway`` yang dibuat secara malas (hanya angka/kode, tanpa teks). Bidang ``length_cut``
+  dan ``ctx_pressure`` adalah heuristik: semantik ``prompt_eval_count`` pada Ollama nyata belum
+  diverifikasi, dan ``prompt_eval_cached_count`` disimpan mentah serta tidak ditambahkan ke
+  ``prompt_eval_count``.
+- Opsi CLI ``--llm-timeout`` (detik, bawaan ``120.0``, rentang ``(0, 3600]``) mengatur timeout
+  ``LlmGateway`` bawaan; nilai non-bawaan dicatat pada ``run.warnings``.
+- ``J4`` mengecualikan suara ``unsupported`` valid tanpa bukti (kunci ``evidence_index`` ada
+  dan bernilai ``None``) dari penyebut dan melaporkannya pada ``unsupported_without_evidence``.
+- Butir informasi baru (``info.findings_without_evidence`` dan ``info.v_pair_unsupported``;
+  versi gold di ``diagnostic_gold_evidence.info.findings_without_evidence``) tanpa mengubah
+  ambang ``J7``.
 
 Privasi & isolasi:
 - Impor ``naskah_lint.llm``, ``naskah_lint.storage.semantic_cache``,
@@ -38,9 +56,11 @@ Kode keluar:
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import importlib.util
 import json
+import math
 import random
 import re
 import statistics
@@ -67,7 +87,7 @@ from pydantic import (
 
 from naskah_lint.textutils import normalize_search_text, normalize_ws
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 DEFAULT_EVAL_DIR = Path(".naskah-lint/eval")
 DEFAULT_TRANSLATOR_MODEL = "llama3.2:3b"
 DEFAULT_SEED = 7
@@ -75,6 +95,9 @@ DEFAULT_PAIRS = 16
 DEFAULT_MAX_CHUNKS = 4
 DEFAULT_CHUNK_CHAR_LIMIT = 2000
 DEFAULT_TOP_K = 5
+DEFAULT_LLM_TIMEOUT_S = 120.0
+MAX_LLM_TIMEOUT_S = 3600.0
+VALID_DONE_REASONS: frozenset[str] = frozenset({"stop", "length", "load", "unload"})
 
 VERDICTS: tuple[str, ...] = (
     "supported",
@@ -88,7 +111,13 @@ WRONG_FINDING_VERDICTS: frozenset[str] = frozenset(
 )
 STRUCTURAL_REASONS: frozenset[str] = frozenset({"invalid_json", "invalid_shape"})
 GROUNDING_REASONS: frozenset[str] = frozenset(
-    {"unknown_evidence_id", "quote_too_short", "quote_is_claim", "quote_not_in_chunk"}
+    {
+        "unknown_evidence_id",
+        "none_with_quote",
+        "quote_too_short",
+        "quote_is_claim",
+        "quote_not_in_chunk",
+    }
 )
 DEV_SUBSET_LABEL = "dev (penyetelan), bukan kriteria"
 _FINGERPRINT_RE = re.compile(r"^[0-9a-fA-F]{8}$")
@@ -752,10 +781,17 @@ def eval_j3s(
 
 
 def eval_j4(items: Sequence[dict[str, Any]], *, diagnostic: bool = False) -> dict[str, Any]:
-    """J4: porsi vonis mentah non-insufficient/non-None yang lolos verifikasi kutipan."""
+    """J4: porsi vonis mentah non-insufficient/non-None yang lolos verifikasi kutipan.
+
+    Kontrak ``cjv2``: suara ``unsupported`` yang sah tanpa bukti (``degraded_reason is None``,
+    kunci ``evidence_index`` ada pada dict suara dan bernilai ``None``) dikecualikan dari
+    penyebut dan dihitung pada ``unsupported_without_evidence``. Dict suara lama tanpa kunci
+    ``evidence_index`` tetap masuk penyebut seperti sebelumnya.
+    """
     denom = 0
     passed = 0
     structural = 0
+    unsupported_no_ev = 0
     structural_by_reason: Counter[str] = Counter()
     for row in items:
         for vote in row.get("votes", ()):
@@ -766,6 +802,14 @@ def eval_j4(items: Sequence[dict[str, Any]], *, diagnostic: bool = False) -> dic
                 continue
             raw_verdict = vote.get("raw_verdict")
             if raw_verdict in (None, "insufficient_evidence"):
+                continue
+            if (
+                raw_verdict == "unsupported"
+                and reason is None
+                and "evidence_index" in vote
+                and vote["evidence_index"] is None
+            ):
+                unsupported_no_ev += 1
                 continue
             denom += 1
             if reason not in GROUNDING_REASONS:
@@ -784,6 +828,7 @@ def eval_j4(items: Sequence[dict[str, Any]], *, diagnostic: bool = False) -> dic
         "passed": passed,
         "structural_failures": structural,
         "structural_by_reason": dict(sorted(structural_by_reason.items())),
+        "unsupported_without_evidence": unsupported_no_ev,
     }
 
 
@@ -995,6 +1040,7 @@ def compute_strata(items: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]
                 "n": j4["n"],
                 "passed": j4["passed"],
                 "structural_failures": j4["structural_failures"],
+                "unsupported_without_evidence": j4["unsupported_without_evidence"],
             },
             "J5": {"value": j5["value"], "n": j5["n"]},
         }
@@ -1004,6 +1050,327 @@ def compute_strata(items: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]
     return {"k1": _summarize(k1_rows), "k_ge2": _summarize(k_ge2_rows)}
 
 
+# ---- butir informasi (tanpa ambang / LULUS-GAGAL) --------------------------------------------
+def _is_unsupported_without_evidence(row: dict[str, Any]) -> bool:
+    """True bila vonis akhir ``unsupported`` dan suara pertama tidak memiliki bukti."""
+    if row.get("verdict") != "unsupported":
+        return False
+    votes = row.get("votes", ())
+    return bool(votes) and "evidence_index" in votes[0] and votes[0]["evidence_index"] is None
+
+
+def _summarize_findings_bucket(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    unsup_no_ev_ids = [str(r["id"]) for r in rows if _is_unsupported_without_evidence(r)]
+    unsup_with_ev = sum(
+        1
+        for r in rows
+        if r.get("verdict") == "unsupported" and not _is_unsupported_without_evidence(r)
+    )
+    other_findings = sum(
+        1 for r in rows if r.get("verdict") in {"partially_supported", "contradicted"}
+    )
+    return {
+        "n": len(rows),
+        "unsupported_without_evidence": len(unsup_no_ev_ids),
+        "unsupported_with_evidence": unsup_with_ev,
+        "other_findings": other_findings,
+        "unsupported_without_evidence_ids": unsup_no_ev_ids,
+    }
+
+
+def compute_findings_without_evidence(items: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Ringkasan informasional temuan ``unsupported`` tanpa/dengan bukti dan temuan lain."""
+    by_set: dict[str, dict[str, Any]] = {}
+    for set_name in ("V-proxy", "V-synth", "V-pair", "V-real"):
+        sub = [r for r in items if r["set"] == set_name]
+        if not sub:
+            continue
+        labels = sorted({str(r["label"]) for r in sub})
+        by_label = {
+            lbl: _summarize_findings_bucket([r for r in sub if r["label"] == lbl]) for lbl in labels
+        }
+        entry = _summarize_findings_bucket(sub)
+        entry["by_label"] = by_label
+        by_set[set_name] = entry
+    overall = _summarize_findings_bucket(items)
+    overall["by_set"] = by_set
+    return overall
+
+
+def compute_v_pair_unsupported(items: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Ringkasan informasional vonis akhir ``unsupported`` pada ``V-pair`` per bahasa."""
+    pair_rows = [r for r in items if r["set"] == "V-pair"]
+
+    def _bucket(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+        unsup_rows = [r for r in rows if r.get("verdict") == "unsupported"]
+        return {
+            "n": len(rows),
+            "unsupported": len(unsup_rows),
+            "unsupported_without_evidence": sum(
+                1 for r in unsup_rows if _is_unsupported_without_evidence(r)
+            ),
+            "unsupported_ids": [str(r["id"]) for r in unsup_rows],
+        }
+
+    overall = _bucket(pair_rows)
+    overall["by_language"] = {
+        cat: _bucket([r for r in pair_rows if r.get("language_category") == cat])
+        for cat in ("satu_bahasa", "lintas_bahasa")
+    }
+    return overall
+
+
+# ---- perekaman panggilan LLM & subclass gateway malas ----------------------------------------
+def _nonneg_int(value: Any) -> int | None:
+    """Kembalikan ``value`` bila int non-negatif (bukan bool), selain itu ``None``."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def _count_prompt_chars(payload: Any) -> int:
+    """Jumlah ``len(content)`` seluruh pesan pada ``payload['messages']`` (hanya integer)."""
+    if not isinstance(payload, dict):
+        return 0
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        return 0
+    total = 0
+    for msg in messages:
+        if isinstance(msg, dict):
+            content = msg.get("content")
+            if isinstance(content, str):
+                total += len(content)
+    return total
+
+
+def _extract_option_int(payload: Any, key: str) -> int | None:
+    if not isinstance(payload, dict):
+        return None
+    options = payload.get("options")
+    if not isinstance(options, dict):
+        return None
+    return _nonneg_int(options.get(key))
+
+
+class CallRecorder:
+    """Perekam angka/kode per panggilan LLM (tanpa menyimpan teks pesan atau respons).
+
+    ``length_cut`` dan ``ctx_pressure`` adalah HEURISTIK: semantik ``prompt_eval_count`` pada
+    Ollama nyata belum diverifikasi, dan ``prompt_eval_cached_count`` disimpan mentah serta
+    TIDAK ditambahkan ke ``prompt_eval_count``.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self._seq = 0
+        self._context: tuple[str, str, str] = ("", "", "")
+        self._gateways: dict[str, Any] = {}
+        self._cur_timeouts: dict[str, int] = {}
+        self._max_timeouts: dict[str, int] = {}
+        self._stopped_category: dict[str, str] = {}
+
+    def set_context(self, *, mode: str, set_name: str, item_id: str) -> None:
+        """Atur konteks ``(mode, set, id)`` untuk panggilan gateway berikutnya."""
+        self._context = (mode, set_name, item_id)
+
+    def register_gateway(self, role: str, gateway: Any) -> None:
+        """Daftarkan gateway milik suatu peran untuk pelaporan status breaker."""
+        self._gateways[role] = gateway
+
+    def record_call(
+        self,
+        role: str,
+        payload: Any,
+        outcome: str,
+        duration_s: float,
+        response: Any,
+        *,
+        caused_stop: bool,
+    ) -> None:
+        """Catat satu panggilan gateway sebagai dict numerik/kode tanpa teks."""
+        self._seq += 1
+        mode, set_name, item_id = self._context
+
+        if outcome == "timeout":
+            cur = self._cur_timeouts.get(role, 0) + 1
+            self._cur_timeouts[role] = cur
+            if cur > self._max_timeouts.get(role, 0):
+                self._max_timeouts[role] = cur
+        elif outcome == "ok":
+            self._cur_timeouts[role] = 0
+
+        if caused_stop and role not in self._stopped_category:
+            self._stopped_category[role] = "timeouts" if outcome == "timeout" else "unavailable"
+
+        prompt_eval_count: int | None = None
+        prompt_eval_cached_count: int | None = None
+        eval_count: int | None = None
+        done_reason: str | None = None
+        length_cut: bool | None = None
+        if outcome == "ok" and isinstance(response, dict):
+            prompt_eval_count = _nonneg_int(response.get("prompt_eval_count"))
+            prompt_eval_cached_count = _nonneg_int(response.get("prompt_eval_cached_count"))
+            eval_count = _nonneg_int(response.get("eval_count"))
+            raw_done = response.get("done_reason")
+            if isinstance(raw_done, str) and raw_done in VALID_DONE_REASONS:
+                done_reason = raw_done
+                length_cut = done_reason == "length"
+
+        num_ctx = _extract_option_int(payload, "num_ctx")
+        num_predict = _extract_option_int(payload, "num_predict")
+        if prompt_eval_count is not None and num_predict is not None and num_ctx is not None:
+            ctx_pressure: bool | None = (prompt_eval_count + num_predict) >= num_ctx
+        else:
+            ctx_pressure = None
+
+        self.calls.append(
+            {
+                "seq": self._seq,
+                "role": role,
+                "mode": mode,
+                "set": set_name,
+                "id": item_id,
+                "outcome": outcome,
+                "duration_s": round(duration_s, 4),
+                "prompt_chars": _count_prompt_chars(payload),
+                "num_ctx": num_ctx,
+                "num_predict": num_predict,
+                "prompt_eval_count": prompt_eval_count,
+                "prompt_eval_cached_count": prompt_eval_cached_count,
+                "eval_count": eval_count,
+                "done_reason": done_reason,
+                "length_cut": length_cut,
+                "ctx_pressure": ctx_pressure,
+            }
+        )
+
+    def summarize(self) -> dict[str, dict[str, Any]]:
+        """Ringkasan metrik per ``role|mode|set`` (median/p90/max hanya dari panggilan ``ok``)."""
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for call in self.calls:
+            key = f"{call['role']}|{call['mode']}|{call['set']}"
+            grouped.setdefault(key, []).append(call)
+        summary: dict[str, dict[str, Any]] = {}
+        for key in sorted(grouped):
+            rows = grouped[key]
+            ok_rows = [r for r in rows if r["outcome"] == "ok"]
+            ok_durs = sorted(float(r["duration_s"]) for r in ok_rows)
+            n_ok = len(ok_durs)
+            if n_ok > 0:
+                median_s: float | None = round(statistics.median(ok_durs), 4)
+                p90_idx = math.ceil(0.9 * n_ok) - 1
+                p90_s: float | None = round(ok_durs[p90_idx], 4)
+                max_s: float | None = round(ok_durs[-1], 4)
+            else:
+                median_s = None
+                p90_s = None
+                max_s = None
+            summary[key] = {
+                "n_calls": len(rows),
+                "n_ok": n_ok,
+                "n_timeout": sum(1 for r in rows if r["outcome"] == "timeout"),
+                "n_error": sum(1 for r in rows if r["outcome"] == "error"),
+                "n_unavailable": sum(1 for r in rows if r["outcome"] == "unavailable"),
+                "median_s": median_s,
+                "p90_s": p90_s,
+                "max_s": max_s,
+                "n_length_cut": sum(1 for r in rows if r["length_cut"] is True),
+                "n_ctx_pressure": sum(1 for r in rows if r["ctx_pressure"] is True),
+                "n_usage_missing": sum(1 for r in ok_rows if r["prompt_eval_count"] is None),
+            }
+        return summary
+
+    def gateway_summary(self) -> dict[str, dict[str, Any]]:
+        """Ringkasan status breaker per peran tanpa menyalin teks ``stopped_reason``."""
+        out: dict[str, dict[str, Any]] = {}
+        for role, gw in self._gateways.items():
+            stopped = gw.stopped_reason is not None
+            stopped_cat = None if not stopped else self._stopped_category.get(role, "unavailable")
+            out[role] = {
+                "requests": int(gw.requests),
+                "errors": int(gw.errors),
+                "max_failures": int(gw.max_failures),
+                "stopped": stopped,
+                "stopped_category": stopped_cat,
+                "max_consecutive_timeouts": self._max_timeouts.get(role, 0),
+            }
+        return out
+
+
+@functools.lru_cache(maxsize=1)
+def _make_recording_gateway_class() -> type[Any]:
+    """Buat subclass ``LlmGateway`` perekam secara malas agar impor modul bebas ``llm``."""
+    import httpx
+
+    from naskah_lint.llm.client import LlmError, LlmUnavailable
+    from naskah_lint.llm.gateway import LlmGateway
+
+    class RecordingGateway(LlmGateway):
+        """Subclass ``LlmGateway`` yang merekam metrik numerik tiap ``post_json``."""
+
+        def __init__(
+            self,
+            endpoint: str,
+            *,
+            role: str,
+            recorder: CallRecorder,
+            **kwargs: Any,
+        ) -> None:
+            super().__init__(endpoint, **kwargs)
+            self._role = role
+            self._recorder = recorder
+            recorder.register_gateway(role, self)
+
+        def post_json(
+            self,
+            path: str,
+            payload: dict[str, Any],
+            *,
+            timeout: float | None = None,
+        ) -> Any:
+            was_stopped = self.stopped_reason is not None
+            started = time.perf_counter()
+            try:
+                result = super().post_json(path, payload, timeout=timeout)
+            except LlmUnavailable:
+                caused_stop = (not was_stopped) and (self.stopped_reason is not None)
+                self._recorder.record_call(
+                    self._role,
+                    payload,
+                    "unavailable",
+                    time.perf_counter() - started,
+                    None,
+                    caused_stop=caused_stop,
+                )
+                raise
+            except LlmError as exc:
+                outcome = (
+                    "timeout" if isinstance(exc.__cause__, httpx.TimeoutException) else "error"
+                )
+                caused_stop = (not was_stopped) and (self.stopped_reason is not None)
+                self._recorder.record_call(
+                    self._role,
+                    payload,
+                    outcome,
+                    time.perf_counter() - started,
+                    None,
+                    caused_stop=caused_stop,
+                )
+                raise
+            self._recorder.record_call(
+                self._role,
+                payload,
+                "ok",
+                time.perf_counter() - started,
+                result,
+                caused_stop=False,
+            )
+            return result
+
+    return RecordingGateway
+
+
 # ---- klien & validasi -------------------------------------------------------------------------
 def _default_client_factory(
     *,
@@ -1011,13 +1378,24 @@ def _default_client_factory(
     model: str,
     endpoint: str | None,
     seed: int,
+    timeout: float = DEFAULT_LLM_TIMEOUT_S,
+    recorder: CallRecorder | None = None,
 ) -> Any:
     """Bangun ``OllamaClient`` lokal (loopback saja, suhu 0 adalah konstanta klien)."""
-    del role
     from naskah_lint.llm.gateway import LlmGateway
     from naskah_lint.llm.ollama import DEFAULT_ENDPOINT, OllamaClient
 
-    gateway = LlmGateway(endpoint or DEFAULT_ENDPOINT, allow_remote=False)
+    if recorder is not None:
+        gateway_cls = _make_recording_gateway_class()
+        gateway: Any = gateway_cls(
+            endpoint or DEFAULT_ENDPOINT,
+            allow_remote=False,
+            timeout=timeout,
+            role=role,
+            recorder=recorder,
+        )
+    else:
+        gateway = LlmGateway(endpoint or DEFAULT_ENDPOINT, allow_remote=False, timeout=timeout)
     return OllamaClient(gateway, model, seed=seed)
 
 
@@ -1061,6 +1439,7 @@ def _record_item(
     language_category: str | None = None,
     split: str | None = None,
     perturbation_type: str | None = None,
+    excluded_from_diagnostic: bool = False,
 ) -> dict[str, Any]:
     """Susun rekaman JSON satu pasangan tanpa teks klaim, kutipan, maupun alasan model."""
     vote_dicts = [
@@ -1068,6 +1447,7 @@ def _record_item(
             "order": v.order,
             "verdict": v.verdict,
             "raw_verdict": v.raw_verdict,
+            "evidence_index": v.evidence_index,
             "degraded_reason": v.degraded_reason,
             "from_cache": bool(v.from_cache),
         }
@@ -1094,6 +1474,8 @@ def _record_item(
         entry["split"] = split
     if perturbation_type is not None:
         entry["perturbation_type"] = perturbation_type
+    if excluded_from_diagnostic:
+        entry["excluded_from_diagnostic"] = True
     return entry
 
 
@@ -1102,21 +1484,39 @@ def _judge_one(
     claim_text: str,
     evidence: Sequence[Any],
     source_sha256: str,
-    invalid_reasons: list[str],
-) -> tuple[str, str, str | None, tuple[Any, ...], int, int]:
-    """Panggil ``ClaimJudge.judge`` dan tangkap ``LlmError`` tanpa teks."""
-    from naskah_lint.llm.client import LlmError
+    error_sink: list[str],
+    *,
+    error_code: str = "judge_llm_error",
+) -> tuple[str, str, str | None, tuple[Any, ...], int, int, bool]:
+    """Panggil ``ClaimJudge.judge`` dan tangkap ``LlmError`` tanpa teks.
+
+    Nilai ketujuh bernilai ``True`` bila galat berupa ``LlmUnavailable`` (breaker terbuka atau
+    server tidak terjangkau).
+    """
+    from naskah_lint.llm.client import LlmError, LlmUnavailable
 
     fed = list(evidence)[: judge.max_chunks]
     n_chunks = len(fed)
     truncated_chunks = sum(1 for c in fed if len(normalize_ws(c.text)) > judge.chunk_char_limit)
     try:
         pv = judge.judge(claim_text, evidence, source_sha256=source_sha256)
+    except LlmUnavailable:
+        if error_code not in error_sink:
+            error_sink.append(error_code)
+        return "insufficient_evidence", "none", "llm_error", (), n_chunks, truncated_chunks, True
     except LlmError:
-        if "judge_llm_error" not in invalid_reasons:
-            invalid_reasons.append("judge_llm_error")
-        return "insufficient_evidence", "none", "llm_error", (), n_chunks, truncated_chunks
-    return pv.verdict, pv.issue_type, pv.degraded_reason, pv.votes, n_chunks, truncated_chunks
+        if error_code not in error_sink:
+            error_sink.append(error_code)
+        return "insufficient_evidence", "none", "llm_error", (), n_chunks, truncated_chunks, False
+    return (
+        pv.verdict,
+        pv.issue_type,
+        pv.degraded_reason,
+        pv.votes,
+        n_chunks,
+        truncated_chunks,
+        False,
+    )
 
 
 # ---- keluaran terminal (tanpa teks pengguna) --------------------------------------------------
@@ -1159,12 +1559,21 @@ def _print_report(payload: dict[str, Any], out_path: Path | None) -> None:
     print("== Evaluasi Vonis ClaimJudge ==")
     print(
         f"mode={run['mode']} synth_subset={run['synth_subset']} seed={run['seed']} "
-        f"temp={run['temperature']} ({run['temperature_source']})"
+        f"temp={run['temperature']} ({run['temperature_source']}) "
+        f"llm_timeout_s={run['llm_timeout_s']}"
     )
     print(f"judge={run['judge_model_id']} prompt={run['judge_prompt_version']}")
     print(f"translator={run['translator_model_id']} prompt={run['translator_prompt_version']}")
+    if "llm_timeout_non_default" in run.get("warnings", ()):
+        print(
+            f"PERINGATAN: --llm-timeout non-bawaan ({run['llm_timeout_s']} s; "
+            f"bawaan {DEFAULT_LLM_TIMEOUT_S} s)"
+        )
     if payload["invalid_run"]:
         print(f"RUN TIDAK VALID: {', '.join(payload['invalid_reasons'])}")
+    diag_warnings = payload.get("diagnostic_warnings", ())
+    if diag_warnings:
+        print(f"PERINGATAN DIAGNOSTIK: {', '.join(diag_warnings)}")
     print()
 
     criteria = payload["criteria"]
@@ -1190,14 +1599,49 @@ def _print_report(payload: dict[str, Any], out_path: Path | None) -> None:
             f"  V-pair {cat}: n={pbl[cat]['n']} J7={j7_lang[cat]['value']} "
             f"counts={pbl[cat]['counts']} shares={pbl[cat]['shares']}"
         )
+    info = payload.get("info", {})
+    fwe = info.get("findings_without_evidence", {})
+    if fwe:
+        print(
+            f"  INFO unsupported_tanpa_bukti={fwe.get('unsupported_without_evidence', 0)} "
+            f"dengan_bukti={fwe.get('unsupported_with_evidence', 0)} "
+            f"lain={fwe.get('other_findings', 0)} "
+            f"ids={fwe.get('unsupported_without_evidence_ids', [])}"
+        )
+    vpu = info.get("v_pair_unsupported", {})
+    if vpu:
+        sb = vpu.get("by_language", {}).get("satu_bahasa", {})
+        lb = vpu.get("by_language", {}).get("lintas_bahasa", {})
+        print(
+            f"  INFO V-pair unsupported={vpu.get('unsupported', 0)}/{vpu.get('n', 0)} "
+            f"tanpa_bukti={vpu.get('unsupported_without_evidence', 0)} "
+            f"satu_bahasa={sb.get('unsupported', 0)}/{sb.get('n', 0)} "
+            f"lintas_bahasa={lb.get('unsupported', 0)}/{lb.get('n', 0)} "
+            f"ids={vpu.get('unsupported_ids', [])}"
+        )
     print()
 
     if "diagnostic_gold_evidence" in payload:
         print("== Mode gold-evidence (diagnostik, tidak sebanding) ==")
         diag = payload["diagnostic_gold_evidence"]
+        print(
+            f"  status={diag.get('status')} n_run={diag.get('n_run', 0)} "
+            f"n_excluded={diag.get('n_excluded', 0)} "
+            f"not_run={len(diag.get('not_run_ids', ()))} "
+            f"warnings={diag.get('warnings', [])}"
+        )
         for name in ("J1p", "J2", "J3s", "J3s_test", "J4", "J5"):
             c = diag[name]
             print(f"  {name}: value={c['value']} n={c['n']} status={c['status']}")
+        diag_fwe = diag.get("info", {}).get("findings_without_evidence", {})
+        if diag_fwe:
+            print(
+                f"  INFO unsupported_tanpa_bukti="
+                f"{diag_fwe.get('unsupported_without_evidence', 0)} "
+                f"dengan_bukti={diag_fwe.get('unsupported_with_evidence', 0)} "
+                f"lain={diag_fwe.get('other_findings', 0)} "
+                f"ids={diag_fwe.get('unsupported_without_evidence_ids', [])}"
+            )
         print()
 
     for mode_name, k1 in payload["k1"].items():
@@ -1215,6 +1659,26 @@ def _print_report(payload: dict[str, Any], out_path: Path | None) -> None:
         total_pairs = sum(v["pairs_with_truncation"] for v in trunc.values())
         print(f"  terpotong: {total_trunc} dari {total_chunks} potongan ({total_pairs} pasangan)")
     print()
+
+    llm_summary = payload.get("llm_summary", {})
+    gateway = payload.get("gateway", {})
+    if llm_summary or gateway:
+        print("== Panggilan LLM & Gateway (numerik) ==")
+        for key, s in llm_summary.items():
+            print(
+                f"  {key}: calls={s['n_calls']} ok={s['n_ok']} timeout={s['n_timeout']} "
+                f"error={s['n_error']} unavail={s['n_unavailable']} "
+                f"med={s['median_s']} p90={s['p90_s']} max={s['max_s']} "
+                f"len_cut={s['n_length_cut']} ctx_p={s['n_ctx_pressure']} "
+                f"usage_miss={s['n_usage_missing']}"
+            )
+        for role, g in gateway.items():
+            print(
+                f"  gw[{role}]: req={g['requests']} err={g['errors']} "
+                f"max_f={g['max_failures']} stopped={g['stopped']} "
+                f"cat={g['stopped_category']} max_ct={g['max_consecutive_timeouts']}"
+            )
+        print()
 
     strata = payload["strata"]
     print("== Strata k=1 vs k>=2 (informasional) ==")
@@ -1249,6 +1713,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--judge-model", default=None, help="nama model penilai (WAJIB)")
     parser.add_argument("--translator-model", default=DEFAULT_TRANSLATOR_MODEL)
     parser.add_argument("--llm-endpoint", default=None)
+    parser.add_argument(
+        "--llm-timeout",
+        type=float,
+        default=DEFAULT_LLM_TIMEOUT_S,
+        help="batas waktu permintaan LLM dalam detik (0 < nilai <= 3600)",
+    )
     parser.add_argument("--out", type=Path, default=None, help="berkas JSON keluaran")
     parser.add_argument("--check", action="store_true", help="validasi masukan tanpa LLM")
     return parser
@@ -1275,6 +1745,16 @@ def main(
         return 2
     if args.pairs < 0:
         print("galat: --pairs harus >= 0", file=sys.stderr)
+        return 2
+    if (
+        not math.isfinite(args.llm_timeout)
+        or args.llm_timeout <= 0
+        or args.llm_timeout > MAX_LLM_TIMEOUT_S
+    ):
+        print(
+            f"galat: --llm-timeout harus finite, > 0, dan <= {int(MAX_LLM_TIMEOUT_S)}",
+            file=sys.stderr,
+        )
         return 2
 
     er = _load_eval_retrieval()
@@ -1334,13 +1814,23 @@ def main(
     )
     from naskah_lint.analyzers.claim_translate import LlmQueryTranslator
     from naskah_lint.analyzers.claim_triage import ClaimCandidate
-    from naskah_lint.llm.client import EndpointNotAllowed
+    from naskah_lint.llm.client import EndpointNotAllowed, LlmError
     from naskah_lint.storage.refs_index import RefsIndex
     from naskah_lint.storage.refs_indexer import RefsIndexer
     from naskah_lint.storage.semantic_cache import SemanticCache
 
-    factory = client_factory or _default_client_factory
+    llm_timeout_is_default = args.llm_timeout == DEFAULT_LLM_TIMEOUT_S
+    run_warnings: list[str] = [] if llm_timeout_is_default else ["llm_timeout_non_default"]
+    recorder = CallRecorder()
+    calls_recorded = client_factory is None
+    factory: Callable[..., Any] = (
+        client_factory
+        if client_factory is not None
+        else functools.partial(_default_client_factory, timeout=args.llm_timeout, recorder=recorder)
+    )
+    modes_to_run = ("end-to-end", "gold-evidence") if args.mode == "both" else (args.mode,)
     invalid_reasons: list[str] = list(real_invalid)
+    diagnostic_warnings: list[str] = []
     try:
         judge_client = factory(
             role="judge",
@@ -1358,12 +1848,45 @@ def main(
         print(f"galat: {exc}", file=sys.stderr)
         return 2
 
+    raw_max_failures = getattr(getattr(judge_client, "gateway", None), "max_failures", None)
+    llm_max_failures: int | None = (
+        raw_max_failures
+        if isinstance(raw_max_failures, int) and not isinstance(raw_max_failures, bool)
+        else None
+    )
+
     judge_model_id, judge_reasons = _validate_client(judge_client, "judge", args.seed)
     translator_model_id, trans_reasons = _validate_client(
         translator_client, "translator", args.seed
     )
     invalid_reasons.extend(judge_reasons)
     invalid_reasons.extend(trans_reasons)
+
+    gold_client: Any = None
+    gold_client_usable = False
+    if "gold-evidence" in modes_to_run:
+        try:
+            gold_client = factory(
+                role="judge_gold",
+                model=args.judge_model,
+                endpoint=args.llm_endpoint,
+                seed=args.seed,
+            )
+        except (EndpointNotAllowed, ValueError) as exc:
+            print(f"galat: {exc}", file=sys.stderr)
+            return 2
+        except LlmError:
+            if "judge_gold_init_error" not in diagnostic_warnings:
+                diagnostic_warnings.append("judge_gold_init_error")
+            gold_client = None
+        if gold_client is not None:
+            _, gold_reasons = _validate_client(gold_client, "judge_gold", args.seed)
+            for reason in gold_reasons:
+                if reason not in diagnostic_warnings:
+                    diagnostic_warnings.append(reason)
+            gold_client_usable = not any(
+                r.endswith(("_health_error", "_health_unusable")) for r in gold_reasons
+            )
 
     if invalid_reasons and any(
         r.endswith(("_health_error", "_health_unusable")) for r in invalid_reasons
@@ -1382,10 +1905,16 @@ def main(
                 "before_equals_after": True,
             },
             invalid_reasons=invalid_reasons,
+            diagnostic_warnings=diagnostic_warnings,
+            llm_timeout_is_default=llm_timeout_is_default,
+            llm_max_failures=llm_max_failures,
+            calls_recorded=calls_recorded,
+            run_warnings=run_warnings,
             proxy_labels=cfg.proxy_labels,
             synth_all=synth_all,
             pair_meta=pair_meta,
             real_meta=real_meta,
+            gateway=recorder.gateway_summary(),
         )
         _write_json(out_path, payload)
         _print_report(payload, out_path)
@@ -1434,7 +1963,11 @@ def main(
     translator = LlmQueryTranslator(translator_client, cache_trans)
     retriever = LexicalRetriever(index, translator=translator)
     judge_e2e = ClaimJudge(judge_client, cache_e2e)
-    judge_gold = ClaimJudge(judge_client, cache_gold)
+    judge_gold = (
+        ClaimJudge(gold_client, cache_gold)
+        if ("gold-evidence" in modes_to_run and gold_client_usable and gold_client is not None)
+        else None
+    )
 
     e2e_items: list[dict[str, Any]] = []
     gold_ev_items: list[dict[str, Any]] = []
@@ -1456,6 +1989,7 @@ def main(
         perturbation_type: str | None = None,
     ) -> dict[str, Any]:
         started = time.perf_counter()
+        recorder.set_context(mode="end-to-end", set_name=set_name, item_id=item_id)
         candidate = ClaimCandidate(
             paragraph_index=0,
             char_start=0,
@@ -1469,8 +2003,13 @@ def main(
         )
         outcome = active_retriever.retrieve(candidate, [doc_id], top_k=DEFAULT_TOP_K)
         evidence = [e for e in outcome.evidence if e.doc_id == doc_id]
-        verdict, issue_type, deg, votes, n_chunks, trunc_chunks = _judge_one(
-            judge_e2e, claim_text, evidence, source_sha256, invalid_reasons
+        verdict, issue_type, deg, votes, n_chunks, trunc_chunks, _ = _judge_one(
+            judge_e2e,
+            claim_text,
+            evidence,
+            source_sha256,
+            invalid_reasons,
+            error_code="judge_llm_error",
         )
         duration_s = time.perf_counter() - started
         return _record_item(
@@ -1490,7 +2029,6 @@ def main(
             perturbation_type=perturbation_type,
         )
 
-    modes_to_run = ("end-to-end", "gold-evidence") if args.mode == "both" else (args.mode,)
     # Untuk memastikan J3s_test selalu dihitung bahkan saat --synth-subset dev.
     synth_for_e2e = list(synth_selected)
     if args.synth_subset == "dev":
@@ -1501,6 +2039,7 @@ def main(
 
     e2e_extra_test_rows: list[dict[str, Any]] = []
     gold_extra_test_rows: list[dict[str, Any]] = []
+    gold_not_run_ids: list[str] = []
 
     for mode_name in modes_to_run:
         if mode_name == "end-to-end":
@@ -1602,36 +2141,25 @@ def main(
                         )
                     )
         else:
-            chunks_cache: dict[int, list[Any]] = {}
+            gold_tasks: list[
+                tuple[str, str, int, Any, str, str, str, str | None, str | None, bool]
+            ] = []
             for item in gold.items:
                 doc_id = doc_ids_by_item.get(item.id)
                 if doc_id is None:
                     continue
-                chunks = chunks_cache.setdefault(doc_id, index.chunks_for_doc(doc_id))
-                ev = build_gold_evidence(
-                    chunks,
-                    path=doc_path_by_id[doc_id],
-                    gold_anchor=item.gold_anchor,
-                    gold_pages=item.gold_pages,
-                    max_chunks=judge_gold.max_chunks,
-                )
-                started = time.perf_counter()
-                verdict, issue_type, deg, votes, n_chunks, trunc_chunks = _judge_one(
-                    judge_gold, item.claim, ev, item_shas[item.id], invalid_reasons
-                )
-                gold_ev_items.append(
-                    _record_item(
-                        item_id=item.id,
-                        set_name="V-proxy",
-                        mode="gold-evidence",
-                        label=cfg.proxy_labels[item.id],
-                        verdict=verdict,
-                        issue_type=issue_type,
-                        degraded_reason=deg,
-                        n_chunks=n_chunks,
-                        truncated_chunks=trunc_chunks,
-                        votes=votes,
-                        duration_s=time.perf_counter() - started,
+                gold_tasks.append(
+                    (
+                        item.id,
+                        "V-proxy",
+                        doc_id,
+                        item,
+                        item.claim,
+                        item_shas[item.id],
+                        cfg.proxy_labels[item.id],
+                        None,
+                        None,
+                        False,
                     )
                 )
             for entry in synth_selected:
@@ -1639,33 +2167,18 @@ def main(
                 doc_id = doc_ids_by_item.get(base_item.id)
                 if doc_id is None:
                     continue
-                chunks = chunks_cache.setdefault(doc_id, index.chunks_for_doc(doc_id))
-                ev = build_gold_evidence(
-                    chunks,
-                    path=doc_path_by_id[doc_id],
-                    gold_anchor=base_item.gold_anchor,
-                    gold_pages=base_item.gold_pages,
-                    max_chunks=judge_gold.max_chunks,
-                )
-                started = time.perf_counter()
-                verdict, issue_type, deg, votes, n_chunks, trunc_chunks = _judge_one(
-                    judge_gold, entry.item.claim, ev, item_shas[base_item.id], invalid_reasons
-                )
-                gold_ev_items.append(
-                    _record_item(
-                        item_id=entry.item.id,
-                        set_name="V-synth",
-                        mode="gold-evidence",
-                        label=entry.item.label,
-                        verdict=verdict,
-                        issue_type=issue_type,
-                        degraded_reason=deg,
-                        n_chunks=n_chunks,
-                        truncated_chunks=trunc_chunks,
-                        votes=votes,
-                        duration_s=time.perf_counter() - started,
-                        split=entry.split,
-                        perturbation_type=entry.item.perturbation_type,
+                gold_tasks.append(
+                    (
+                        entry.item.id,
+                        "V-synth",
+                        doc_id,
+                        base_item,
+                        entry.item.claim,
+                        item_shas[base_item.id],
+                        entry.item.label,
+                        entry.split,
+                        entry.item.perturbation_type,
+                        False,
                     )
                 )
             for entry in synth_for_e2e_test_extra:
@@ -1673,24 +2186,65 @@ def main(
                 doc_id = doc_ids_by_item.get(base_item.id)
                 if doc_id is None:
                     continue
-                chunks = chunks_cache.setdefault(doc_id, index.chunks_for_doc(doc_id))
-                ev = build_gold_evidence(
-                    chunks,
-                    path=doc_path_by_id[doc_id],
-                    gold_anchor=base_item.gold_anchor,
-                    gold_pages=base_item.gold_pages,
-                    max_chunks=judge_gold.max_chunks,
+                gold_tasks.append(
+                    (
+                        entry.item.id,
+                        "V-synth",
+                        doc_id,
+                        base_item,
+                        entry.item.claim,
+                        item_shas[base_item.id],
+                        entry.item.label,
+                        entry.split,
+                        entry.item.perturbation_type,
+                        True,
+                    )
                 )
-                started = time.perf_counter()
-                verdict, issue_type, deg, votes, n_chunks, trunc_chunks = _judge_one(
-                    judge_gold, entry.item.claim, ev, item_shas[base_item.id], invalid_reasons
-                )
-                gold_extra_test_rows.append(
-                    _record_item(
-                        item_id=entry.item.id,
-                        set_name="V-synth",
+
+            if not gold_client_usable or judge_gold is None:
+                gold_not_run_ids = [t[0] for t in gold_tasks]
+            else:
+                chunks_cache: dict[int, list[Any]] = {}
+                for idx, (
+                    task_id,
+                    set_name,
+                    doc_id,
+                    ev_source,
+                    claim_text,
+                    source_sha256,
+                    label,
+                    split,
+                    perturbation_type,
+                    is_extra_test,
+                ) in enumerate(gold_tasks):
+                    chunks = chunks_cache.setdefault(doc_id, index.chunks_for_doc(doc_id))
+                    ev = build_gold_evidence(
+                        chunks,
+                        path=doc_path_by_id[doc_id],
+                        gold_anchor=ev_source.gold_anchor,
+                        gold_pages=ev_source.gold_pages,
+                        max_chunks=judge_gold.max_chunks,
+                    )
+                    recorder.set_context(mode="gold-evidence", set_name=set_name, item_id=task_id)
+                    started = time.perf_counter()
+                    verdict, issue_type, deg, votes, n_chunks, trunc_chunks, unavailable = (
+                        _judge_one(
+                            judge_gold,
+                            claim_text,
+                            ev,
+                            source_sha256,
+                            diagnostic_warnings,
+                            error_code="gold_evidence_llm_error",
+                        )
+                    )
+                    if unavailable:
+                        gold_not_run_ids.extend(t[0] for t in gold_tasks[idx:])
+                        break
+                    row = _record_item(
+                        item_id=task_id,
+                        set_name=set_name,
                         mode="gold-evidence",
-                        label=entry.item.label,
+                        label=label,
                         verdict=verdict,
                         issue_type=issue_type,
                         degraded_reason=deg,
@@ -1698,10 +2252,14 @@ def main(
                         truncated_chunks=trunc_chunks,
                         votes=votes,
                         duration_s=time.perf_counter() - started,
-                        split=entry.split,
-                        perturbation_type=entry.item.perturbation_type,
+                        split=split,
+                        perturbation_type=perturbation_type,
+                        excluded_from_diagnostic=(deg == "llm_error"),
                     )
-                )
+                    if is_extra_test:
+                        gold_extra_test_rows.append(row)
+                    else:
+                        gold_ev_items.append(row)
 
     if hash_hook is not None:
         hash_hook()
@@ -1716,6 +2274,29 @@ def main(
     )
     if not before_equals_after:
         invalid_reasons.append("input_hash_changed")
+
+    gold_valid_items = [r for r in gold_ev_items if not r.get("excluded_from_diagnostic")]
+    gold_valid_extra_test = [
+        r for r in gold_extra_test_rows if not r.get("excluded_from_diagnostic")
+    ]
+    gold_n_run = len(gold_ev_items) + len(gold_extra_test_rows)
+    gold_n_excluded = sum(1 for r in gold_ev_items if r.get("excluded_from_diagnostic")) + sum(
+        1 for r in gold_extra_test_rows if r.get("excluded_from_diagnostic")
+    )
+    gold_status = ""
+    if "gold-evidence" in modes_to_run:
+        if not gold_client_usable or gold_not_run_ids:
+            gold_status = "aborted"
+        elif gold_n_excluded > 0:
+            gold_status = "partial"
+        else:
+            gold_status = "ok"
+        if (
+            args.mode == "gold-evidence"
+            and gold_status == "aborted"
+            and "gold_evidence_aborted" not in invalid_reasons
+        ):
+            invalid_reasons.append("gold_evidence_aborted")
 
     e2e_synth_rows = [r for r in e2e_items if r["set"] == "V-synth"]
     e2e_synth_test_rows = [r for r in e2e_synth_rows if r["id"] in test_ids] + e2e_extra_test_rows
@@ -1739,8 +2320,8 @@ def main(
         k1_map["end-to-end"] = compute_k1_summary(e2e_items)
         trunc_map["end-to-end"] = compute_truncation_summary(e2e_items)
     if "gold-evidence" in modes_to_run:
-        k1_map["gold-evidence"] = compute_k1_summary(gold_ev_items)
-        trunc_map["gold-evidence"] = compute_truncation_summary(gold_ev_items)
+        k1_map["gold-evidence"] = compute_k1_summary(gold_valid_items)
+        trunc_map["gold-evidence"] = compute_truncation_summary(gold_valid_items)
 
     sets_summary: dict[str, Any] = {
         "V-proxy": {
@@ -1765,6 +2346,7 @@ def main(
         "schema_version": SCHEMA_VERSION,
         "invalid_run": bool(invalid_reasons),
         "invalid_reasons": invalid_reasons,
+        "diagnostic_warnings": diagnostic_warnings,
         "run": {
             "timestamp_utc": stamp,
             "mode": args.mode,
@@ -1776,6 +2358,11 @@ def main(
             "judge_prompt_version": JUDGE_PROMPT_VERSION,
             "translator_prompt_version": TRANSLATOR_PROMPT_VERSION,
             "synth_subset": args.synth_subset,
+            "llm_timeout_s": args.llm_timeout,
+            "llm_timeout_is_default": llm_timeout_is_default,
+            "llm_max_failures": llm_max_failures,
+            "calls_recorded": calls_recorded,
+            "warnings": run_warnings,
             "hashes": {
                 "gold_sha256": gold_sha_before,
                 "perturbasi_sha256": synth_sha_before,
@@ -1786,28 +2373,46 @@ def main(
         "sets": sets_summary,
         "items": e2e_items + gold_ev_items,
         "criteria": criteria,
+        "info": {
+            "findings_without_evidence": compute_findings_without_evidence(e2e_items),
+            "v_pair_unsupported": compute_v_pair_unsupported(e2e_items),
+        },
         "k1": k1_map,
         "truncation": trunc_map,
         "strata": compute_strata(e2e_items),
         "stats": {
             "judge_e2e": dict(judge_e2e.stats),
-            "judge_gold": dict(judge_gold.stats),
+            "judge_gold": dict(judge_gold.stats) if judge_gold is not None else {},
             "translator": dict(translator.stats),
         },
+        "llm_calls": recorder.calls,
+        "llm_summary": recorder.summarize(),
+        "gateway": recorder.gateway_summary(),
     }
 
     if "gold-evidence" in modes_to_run:
-        gold_synth_rows = [r for r in gold_ev_items if r["set"] == "V-synth"]
-        gold_synth_test = [r for r in gold_synth_rows if r["id"] in test_ids] + gold_extra_test_rows
+        gold_synth_rows = [r for r in gold_valid_items if r["set"] == "V-synth"]
+        gold_synth_test = [
+            r for r in gold_synth_rows if r["id"] in test_ids
+        ] + gold_valid_extra_test
+        gold_stats = dict(judge_gold.stats) if judge_gold is not None else {}
         payload["diagnostic_gold_evidence"] = {
             "note": "diagnostik, tidak sebanding",
-            "J1p": eval_j1p(gold_ev_items, diagnostic=True),
-            "J2": eval_j2(judge_gold.stats, diagnostic=True),
+            "status": gold_status,
+            "n_run": gold_n_run,
+            "n_excluded": gold_n_excluded,
+            "not_run_ids": gold_not_run_ids,
+            "warnings": list(diagnostic_warnings),
+            "J1p": eval_j1p(gold_valid_items, diagnostic=True),
+            "J2": eval_j2(gold_stats, diagnostic=True),
             "J3s": eval_j3s(gold_synth_rows, diagnostic=True),
             "J3s_test": eval_j3s(gold_synth_test, diagnostic=True),
-            "J4": eval_j4(gold_ev_items, diagnostic=True),
-            "J5": eval_j5(gold_ev_items, diagnostic=True),
-            "J6": eval_j6(gold_ev_items),
+            "J4": eval_j4(gold_valid_items, diagnostic=True),
+            "J5": eval_j5(gold_valid_items, diagnostic=True),
+            "J6": eval_j6(gold_valid_items),
+            "info": {
+                "findings_without_evidence": compute_findings_without_evidence(gold_valid_items),
+            },
         }
 
     _write_json(out_path, payload)
@@ -1825,15 +2430,22 @@ def _build_empty_invalid_payload(
     translator_prompt_version: str,
     hashes: dict[str, Any],
     invalid_reasons: list[str],
+    diagnostic_warnings: list[str],
+    llm_timeout_is_default: bool,
+    llm_max_failures: int | None,
+    calls_recorded: bool,
+    run_warnings: list[str],
     proxy_labels: dict[str, VerdictLabel],
     synth_all: Sequence[SynthEntry],
     pair_meta: dict[str, Any],
     real_meta: dict[str, Any],
+    gateway: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
     return {
         "schema_version": SCHEMA_VERSION,
         "invalid_run": True,
         "invalid_reasons": invalid_reasons,
+        "diagnostic_warnings": diagnostic_warnings,
         "run": {
             "timestamp_utc": stamp,
             "mode": args.mode,
@@ -1845,6 +2457,11 @@ def _build_empty_invalid_payload(
             "judge_prompt_version": judge_prompt_version,
             "translator_prompt_version": translator_prompt_version,
             "synth_subset": args.synth_subset,
+            "llm_timeout_s": args.llm_timeout,
+            "llm_timeout_is_default": llm_timeout_is_default,
+            "llm_max_failures": llm_max_failures,
+            "calls_recorded": calls_recorded,
+            "warnings": run_warnings,
             "hashes": hashes,
         },
         "sets": {
@@ -1870,10 +2487,17 @@ def _build_empty_invalid_payload(
             "J3p": eval_j3p([]),
             "J6": eval_j6([]),
         },
+        "info": {
+            "findings_without_evidence": compute_findings_without_evidence([]),
+            "v_pair_unsupported": compute_v_pair_unsupported([]),
+        },
         "k1": {},
         "truncation": {},
         "strata": compute_strata([]),
         "stats": {"judge_e2e": {}, "judge_gold": {}, "translator": {}},
+        "llm_calls": [],
+        "llm_summary": {},
+        "gateway": gateway,
     }
 
 
