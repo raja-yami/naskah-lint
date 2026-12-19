@@ -38,6 +38,19 @@ Fitur evaluasi & ekspor (skema JSON v2):
   ``"think": false`` tingkat atas ke payload ``/api/chat`` peran ``judge`` dan ``judge_gold``
   (bukan ``translator``), serta mengaktifkan pengaman awal N=3 panggilan ``ok`` pertama yang
   melempar ``ThinkNotHonored`` bila ``message.thinking`` masih terisi.
+- Opsi CLI ``--min-free-ram-mb`` (bawaan ``768``; ``0`` mematikan guard henti) dan
+  ``--ram-warn-mb`` (bawaan ``1024``; ``0`` tanpa peringatan) mengaktifkan ``RamGuard`` yang
+  memeriksa RAM fisik tersedia (``GlobalMemoryStatusEx.ullAvailPhys`` di Windows; platform lain
+  mencatat peringatan ``ram_guard_unavailable``) sebelum setiap permintaan ``judge``,
+  ``judge_gold``, dan ``translator`` pada gateway bawaan (``RecordingGateway``; suntikan
+  ``client_factory`` tiruan tidak melewati gateway). Henti rapi (``RamLow``, ``invalid_run``
+  true, alasan ``ram_low``, kode keluar 3, JSON tetap ditulis) hanya terjadi setelah 3 pengukuran
+  berturut-turut dengan jeda 5 detik di bawah ambang; peringatan memakai margin rearm 128 MiB.
+  Setelah setiap ``_retrieve_pair``, ``ram_guard.raise_if_tripped()`` dipanggil karena
+  ``claim_retrieval`` menelan ``Exception`` dari penerjemah.
+- Progres numerik dicetak per pasangan ke ``stderr`` (tanpa teks pengguna) dan ditulis ke
+  ``<out>.progress.jsonl`` (satu objek JSON per baris, ``flush`` tiap baris);
+  ``run.progress_file`` hanya memuat nama berkas.
 - Varian informasional ``criteria.J5`` (``median_phase1_s``, ``median_phase2_s``,
   ``median_excl_load_s``, ``n_excl_load``, ``n_unmeasurable``) ditambahkan tanpa mengubah
   ``eval_j5`` maupun ambangnya.
@@ -120,6 +133,12 @@ JUDGE_THINK_CHOICES: tuple[str, ...] = ("default", "off")
 UNLOAD_TIMEOUT_S = 30.0
 THINK_PROBE_MAX_CALLS = 3
 RELOAD_LOAD_DURATION_S = 1.0
+DEFAULT_MIN_FREE_RAM_MB = 768
+DEFAULT_RAM_WARN_MB = 1024
+RAM_RECHECKS = 3
+RAM_RECHECK_INTERVAL_S = 5.0
+RAM_REARM_MARGIN_MB = 128
+MAX_RAM_MB = 65536
 VALID_DONE_REASONS: frozenset[str] = frozenset({"stop", "length", "load", "unload"})
 
 VERDICTS: tuple[str, ...] = (
@@ -166,6 +185,173 @@ class InputError(ValueError):
 
 class ThinkNotHonored(RuntimeError):
     """Model penilai tetap menghasilkan blok thinking meski ``think: false`` dikirim."""
+
+
+class RamLow(RuntimeError):
+    """RAM fisik tersedia di bawah ambang henti pada ``RAM_RECHECKS`` pengukuran berturut-turut."""
+
+
+def read_available_ram_mb() -> int | None:
+    """Baca RAM fisik tersedia (MiB) via ``GlobalMemoryStatusEx`` pada Windows; selain itu None."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+
+        class _MemoryStatusEx(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_uint32),
+                ("dwMemoryLoad", ctypes.c_uint32),
+                ("ullTotalPhys", ctypes.c_uint64),
+                ("ullAvailPhys", ctypes.c_uint64),
+                ("ullTotalPageFile", ctypes.c_uint64),
+                ("ullAvailPageFile", ctypes.c_uint64),
+                ("ullTotalVirtual", ctypes.c_uint64),
+                ("ullAvailVirtual", ctypes.c_uint64),
+                ("ullAvailExtendedVirtual", ctypes.c_uint64),
+            ]
+
+        status = _MemoryStatusEx()
+        status.dwLength = ctypes.sizeof(_MemoryStatusEx)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        fn = kernel32.GlobalMemoryStatusEx
+        fn.argtypes = [ctypes.POINTER(_MemoryStatusEx)]
+        fn.restype = ctypes.c_int
+        if not fn(ctypes.byref(status)):
+            return None
+        return int(status.ullAvailPhys // 1_048_576)
+    except Exception:
+        return None
+
+
+class RamGuard:
+    """Pengaman RAM fisik tersedia sebelum setiap permintaan LLM (judge/judge_gold/translator)."""
+
+    def __init__(
+        self,
+        stop_mb: int = DEFAULT_MIN_FREE_RAM_MB,
+        warn_mb: int = DEFAULT_RAM_WARN_MB,
+        probe: Callable[[], int | None] | None = None,
+        sleep: Callable[[float], None] | None = None,
+        emit: Callable[[str], None] | None = None,
+        *,
+        rechecks: int = RAM_RECHECKS,
+        recheck_interval_s: float = RAM_RECHECK_INTERVAL_S,
+        rearm_margin_mb: int = RAM_REARM_MARGIN_MB,
+        on_unavailable: Callable[[], None] | None = None,
+    ) -> None:
+        self.stop_mb = int(stop_mb)
+        self.warn_mb = int(warn_mb)
+        self.enabled: bool = (self.stop_mb > 0) or (self.warn_mb > 0)
+        self.available: bool | None = None
+        self.n_checks: int = 0
+        self.n_warn: int = 0
+        self.min_seen_mb: int | None = None
+        self.last_free_mb: int | None = None
+        self.tripped: bool = False
+        self.trip_info: dict[str, Any] | None = None
+        self._warned: bool = False
+        self._unavailable_notified: bool = False
+        self._probe = probe if probe is not None else read_available_ram_mb
+        self._sleep = sleep if sleep is not None else time.sleep
+        self._emit = (
+            emit if emit is not None else (lambda msg: print(msg, file=sys.stderr, flush=True))
+        )
+        self._rechecks = int(rechecks)
+        self._recheck_interval_s = float(recheck_interval_s)
+        self._rearm_margin_mb = int(rearm_margin_mb)
+        self._on_unavailable = on_unavailable
+
+    def _mark_unavailable(self) -> None:
+        self.available = False
+        if not self._unavailable_notified:
+            self._unavailable_notified = True
+            if self._on_unavailable is not None:
+                self._on_unavailable()
+
+    def _record_free(self, free_mb: int) -> None:
+        self.last_free_mb = free_mb
+        if self.min_seen_mb is None or free_mb < self.min_seen_mb:
+            self.min_seen_mb = free_mb
+
+    def check(self, role: str) -> None:
+        """Periksa RAM fisik tersedia; lempar ``RamLow`` bila ambang henti terlampaui."""
+        if not self.enabled:
+            return
+        if self.tripped:
+            self.raise_if_tripped()
+        if self.available is False:
+            return
+        raw_free = self._probe()
+        if raw_free is None:
+            self._mark_unavailable()
+            return
+        free_mb = int(raw_free)
+        self.available = True
+        self.n_checks += 1
+        self._record_free(free_mb)
+
+        if self.warn_mb > 0:
+            if free_mb < self.warn_mb and not self._warned:
+                self._emit(f"[ram] peringatan: bebas={free_mb}MB (< {self.warn_mb})")
+                self.n_warn += 1
+                self._warned = True
+            elif self._warned and free_mb >= self.warn_mb + self._rearm_margin_mb:
+                self._warned = False
+
+        if self.stop_mb > 0 and free_mb < self.stop_mb:
+            readings: list[int] = [free_mb]
+            for _ in range(max(0, self._rechecks - 1)):
+                self._sleep(self._recheck_interval_s)
+                nxt = self._probe()
+                if nxt is None:
+                    self._mark_unavailable()
+                    return
+                nxt_mb = int(nxt)
+                self._record_free(nxt_mb)
+                readings.append(nxt_mb)
+                if nxt_mb >= self.stop_mb:
+                    if (
+                        self.warn_mb > 0
+                        and self._warned
+                        and nxt_mb >= self.warn_mb + self._rearm_margin_mb
+                    ):
+                        self._warned = False
+                    return
+            self.tripped = True
+            self.trip_info = {
+                "free_mb": readings[-1],
+                "readings": readings,
+                "stop_mb": self.stop_mb,
+                "role": role,
+            }
+            self._emit(
+                f"[ram] HENTI: bebas={readings[-1]}MB "
+                f"(< {self.stop_mb}MB, {len(readings)}x berturut-turut, role={role})"
+            )
+            raise RamLow(f"ram_low: free_mb={readings[-1]} stop_mb={self.stop_mb} role={role}")
+
+    def raise_if_tripped(self) -> None:
+        """Lempar ulang ``RamLow`` bila guard sudah aktif sebelumnya."""
+        if self.tripped:
+            info = self.trip_info or {}
+            raise RamLow(f"ram_low: free_mb={info.get('free_mb')} stop_mb={info.get('stop_mb')}")
+
+    def summary(self) -> dict[str, Any]:
+        """Ringkasan konfigurasi dan hasil pengamatan guard RAM untuk JSON keluaran."""
+        return {
+            "enabled": self.enabled,
+            "available": self.available,
+            "source": "GlobalMemoryStatusEx.ullAvailPhys" if self.available is True else None,
+            "stop_mb": self.stop_mb,
+            "warn_mb": self.warn_mb,
+            "rechecks": self._rechecks,
+            "recheck_interval_s": self._recheck_interval_s,
+            "min_seen_mb": self.min_seen_mb,
+            "n_checks": self.n_checks,
+            "n_warn": self.n_warn,
+            "tripped": self.tripped,
+        }
 
 
 def _load_eval_retrieval() -> ModuleType:
@@ -1389,9 +1575,10 @@ class CallRecorder:
     disimpan mentah serta TIDAK ditambahkan ke ``prompt_eval_count``.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, ram_guard: RamGuard | None = None) -> None:
         self.calls: list[dict[str, Any]] = []
         self.unloads: list[dict[str, Any]] = []
+        self.ram_guard: RamGuard | None = ram_guard
         self._seq = 0
         self._context: tuple[str, str, str, str] = ("", "", "", "")
         self._gateways: dict[str, Any] = {}
@@ -1609,6 +1796,10 @@ def _make_recording_gateway_class() -> type[Any]:
             *,
             timeout: float | None = None,
         ) -> Any:
+            ram_guard = self._recorder.ram_guard
+            if ram_guard is not None and self._role in {"judge", "judge_gold", "translator"}:
+                ram_guard.check(self._role)
+
             send_payload = payload
             think_injected = False
             if (
@@ -1925,11 +2116,24 @@ def _print_report(payload: dict[str, Any], out_path: Path | None) -> None:
         print(
             "PERINGATAN: thinking terdeteksi sesudah pengaman awal (judge_think_leak_after_probe)"
         )
+    if "ram_guard_unavailable" in warnings:
+        print("PERINGATAN: pengukuran RAM tidak tersedia (ram_guard_unavailable)")
+    rg = run.get("ram_guard")
+    if isinstance(rg, dict):
+        print(
+            f"ram_guard: enabled={rg.get('enabled')} available={rg.get('available')} "
+            f"stop_mb={rg.get('stop_mb')} warn_mb={rg.get('warn_mb')} "
+            f"checks={rg.get('n_checks')} min_seen_mb={rg.get('min_seen_mb')} "
+            f"warn={rg.get('n_warn')} tripped={rg.get('tripped')}"
+        )
     aborted = run.get("aborted")
     if aborted:
+        ram_extra = ""
+        if aborted.get("free_mb") is not None:
+            ram_extra = f" free_mb={aborted['free_mb']} stop_mb={aborted.get('stop_mb')}"
         print(
             f"ABORTED: reason={aborted['reason']} phase={aborted['phase']} "
-            f"n_judged={aborted['n_judged']}"
+            f"n_judged={aborted['n_judged']}{ram_extra}"
         )
     unload = payload.get("unload")
     if unload and (unload.get("attempted") or run.get("schedule") == "two-stage"):
@@ -2149,6 +2353,18 @@ def build_parser() -> argparse.ArgumentParser:
         default="default",
         help="kontrol field think tingkat atas pada /api/chat penilai",
     )
+    parser.add_argument(
+        "--min-free-ram-mb",
+        type=int,
+        default=DEFAULT_MIN_FREE_RAM_MB,
+        help="batas RAM fisik bebas minimum (MiB) sebelum henti rapi (0 = guard henti mati)",
+    )
+    parser.add_argument(
+        "--ram-warn-mb",
+        type=int,
+        default=DEFAULT_RAM_WARN_MB,
+        help="ambang peringatan RAM fisik bebas (MiB; 0 = tanpa peringatan)",
+    )
     parser.add_argument("--out", type=Path, default=None, help="berkas JSON keluaran")
     parser.add_argument("--check", action="store_true", help="validasi masukan tanpa LLM")
     return parser
@@ -2168,8 +2384,14 @@ def main(
     real_index_override: Any | None = None,
     hash_hook: Callable[[], None] | None = None,
     transport: Any | None = None,
+    ram_probe: Callable[[], int | None] | None = None,
+    ram_sleep: Callable[[float], None] | None = None,
 ) -> int:
-    """Titik masuk CLI; kode keluar 0 (valid), 2 (input/argumen salah), 3 (run tidak valid)."""
+    """Titik masuk CLI; kode keluar 0 (valid), 2 (input/argumen salah), 3 (run tidak valid).
+
+    ``ram_guard`` hanya dipasang pada ``CallRecorder`` bila factory bawaan
+    (``client_factory is None``) dipakai; ``client_factory`` tiruan tidak melewati gateway.
+    """
     args = build_parser().parse_args(argv)
     if not args.judge_model or not str(args.judge_model).strip():
         print("galat: --judge-model wajib diisi (tidak ada default)", file=sys.stderr)
@@ -2184,6 +2406,28 @@ def main(
     ):
         print(
             f"galat: --llm-timeout harus finite, > 0, dan <= {int(MAX_LLM_TIMEOUT_S)}",
+            file=sys.stderr,
+        )
+        return 2
+    if args.min_free_ram_mb < 0 or args.min_free_ram_mb > MAX_RAM_MB:
+        print(
+            f"galat: --min-free-ram-mb harus antara 0 dan {MAX_RAM_MB}",
+            file=sys.stderr,
+        )
+        return 2
+    if args.ram_warn_mb < 0 or args.ram_warn_mb > MAX_RAM_MB:
+        print(
+            f"galat: --ram-warn-mb harus antara 0 dan {MAX_RAM_MB}",
+            file=sys.stderr,
+        )
+        return 2
+    if (
+        args.min_free_ram_mb > 0
+        and args.ram_warn_mb > 0
+        and args.ram_warn_mb < args.min_free_ram_mb
+    ):
+        print(
+            "galat: --ram-warn-mb harus >= --min-free-ram-mb bila keduanya > 0",
             file=sys.stderr,
         )
         return 2
@@ -2252,241 +2496,378 @@ def main(
 
     llm_timeout_is_default = args.llm_timeout == DEFAULT_LLM_TIMEOUT_S
     run_warnings: list[str] = [] if llm_timeout_is_default else ["llm_timeout_non_default"]
-    recorder = CallRecorder()
+
+    def _on_ram_unavailable() -> None:
+        if "ram_guard_unavailable" not in run_warnings:
+            run_warnings.append("ram_guard_unavailable")
+
+    ram_guard = RamGuard(
+        stop_mb=args.min_free_ram_mb,
+        warn_mb=args.ram_warn_mb,
+        probe=ram_probe,
+        sleep=ram_sleep,
+        on_unavailable=_on_ram_unavailable,
+    )
     calls_recorded = client_factory is None
-    factory: Callable[..., Any] = (
-        client_factory
-        if client_factory is not None
-        else functools.partial(
-            _default_client_factory,
-            timeout=args.llm_timeout,
-            recorder=recorder,
-            judge_think=args.judge_think,
-            transport=transport,
-        )
-    )
-    modes_to_run = ("end-to-end", "gold-evidence") if args.mode == "both" else (args.mode,)
-    schedule_effective = (
-        "two-stage"
-        if (args.schedule == "two-stage" and "end-to-end" in modes_to_run)
-        else "interleaved"
-    )
-    phase_totals: dict[str, float | None] = {
-        "phase1_s": None,
-        "unload_s": None,
-        "phase2_s": None,
-        "gold_s": None,
-    }
-    aborted_info: dict[str, Any] | None = None
-    e2e_aborted = False
-    if args.schedule == "two-stage" and "end-to-end" not in modes_to_run:
-        unload_info: dict[str, Any] = {
-            "attempted": False,
-            "model": args.translator_model,
-            "outcome": "skipped_no_phase1",
-            "duration_s": None,
-        }
-    else:
-        unload_info = {
-            "attempted": False,
-            "model": args.translator_model,
-            "outcome": "skipped_interleaved",
-            "duration_s": None,
-        }
-    invalid_reasons: list[str] = list(real_invalid)
-    diagnostic_warnings: list[str] = []
+    recorder = CallRecorder(ram_guard=ram_guard if calls_recorded else None)
+    progress_path = out_path.with_name(out_path.stem + ".progress.jsonl")
+    progress_path.parent.mkdir(parents=True, exist_ok=True)
+    progress_handle = progress_path.open("w", encoding="utf-8")
     try:
-        judge_client = factory(
-            role="judge",
-            model=args.judge_model,
-            endpoint=args.llm_endpoint,
-            seed=args.seed,
+        pair_seq = 0
+        retrieve_seq = 0
+
+        def _write_progress(record: dict[str, Any]) -> None:
+            progress_handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+            progress_handle.flush()
+
+        def _free_label() -> str:
+            return f"{ram_guard.last_free_mb}MB" if ram_guard.last_free_mb is not None else "na"
+
+        def _emit_retrieve_progress(
+            idx: int,
+            total: int,
+            spec: _PairSpec,
+            pending: _PendingPair,
+            duration_s: float,
+        ) -> None:
+            nonlocal retrieve_seq
+            retrieve_seq += 1
+            print(
+                f"[phase1 {idx}/{total}] {spec.set_name}/{spec.item_id} "
+                f"retrieve {duration_s:.1f}s free={_free_label()}",
+                file=sys.stderr,
+                flush=True,
+            )
+            _write_progress(
+                {
+                    "kind": "retrieve",
+                    "seq": retrieve_seq,
+                    "mode": "end-to-end",
+                    "set": spec.set_name,
+                    "id": spec.item_id,
+                    "phase": "phase1",
+                    "n_evidence": len(pending.evidence),
+                    "duration_s": round(duration_s, 4),
+                    "free_mb": ram_guard.last_free_mb,
+                }
+            )
+
+        def _emit_pair_progress(
+            phase: str,
+            idx: int,
+            total: int,
+            row: dict[str, Any],
+        ) -> None:
+            nonlocal pair_seq
+            pair_seq += 1
+            deg = row.get("degraded_reason")
+            deg_part = f" deg={deg}" if deg else ""
+            dur = (
+                row["duration_phase2_s"]
+                if (phase == "phase2" and row.get("duration_phase2_s") is not None)
+                else row["duration_s"]
+            )
+            print(
+                f"[{phase} {idx}/{total}] {row['set']}/{row['id']} "
+                f"{row['verdict']}{deg_part} {float(dur):.1f}s free={_free_label()}",
+                file=sys.stderr,
+                flush=True,
+            )
+            _write_progress(
+                {
+                    "kind": "pair",
+                    "seq": pair_seq,
+                    "mode": row["mode"],
+                    "set": row["set"],
+                    "id": row["id"],
+                    "phase": phase,
+                    "verdict": row["verdict"],
+                    "issue_type": row["issue_type"],
+                    "degraded_reason": deg,
+                    "n_votes": len(row.get("votes", ())),
+                    "duration_s": row["duration_s"],
+                    "free_mb": ram_guard.last_free_mb,
+                }
+            )
+
+        def _record_ram_abort(phase: str, n_judged: int) -> dict[str, Any]:
+            if "ram_low" not in invalid_reasons:
+                invalid_reasons.append("ram_low")
+            trip = ram_guard.trip_info or {}
+            _write_progress({"kind": "abort", "reason": "ram_low", "phase": phase})
+            return {
+                "reason": "ram_low",
+                "phase": phase,
+                "n_judged": n_judged,
+                "free_mb": trip.get("free_mb"),
+                "stop_mb": trip.get("stop_mb", ram_guard.stop_mb),
+            }
+
+        factory: Callable[..., Any] = (
+            client_factory
+            if client_factory is not None
+            else functools.partial(
+                _default_client_factory,
+                timeout=args.llm_timeout,
+                recorder=recorder,
+                judge_think=args.judge_think,
+                transport=transport,
+            )
         )
-        translator_client = factory(
-            role="translator",
-            model=args.translator_model,
-            endpoint=args.llm_endpoint,
-            seed=args.seed,
+        modes_to_run = ("end-to-end", "gold-evidence") if args.mode == "both" else (args.mode,)
+        schedule_effective = (
+            "two-stage"
+            if (args.schedule == "two-stage" and "end-to-end" in modes_to_run)
+            else "interleaved"
         )
-    except (EndpointNotAllowed, ValueError) as exc:
-        print(f"galat: {exc}", file=sys.stderr)
-        return 2
-
-    raw_max_failures = getattr(getattr(judge_client, "gateway", None), "max_failures", None)
-    llm_max_failures: int | None = (
-        raw_max_failures
-        if isinstance(raw_max_failures, int) and not isinstance(raw_max_failures, bool)
-        else None
-    )
-
-    judge_model_id, judge_reasons = _validate_client(judge_client, "judge", args.seed)
-    translator_model_id, trans_reasons = _validate_client(
-        translator_client, "translator", args.seed
-    )
-    invalid_reasons.extend(judge_reasons)
-    invalid_reasons.extend(trans_reasons)
-
-    gold_client: Any = None
-    gold_client_usable = False
-    if "gold-evidence" in modes_to_run:
+        phase_totals: dict[str, float | None] = {
+            "phase1_s": None,
+            "unload_s": None,
+            "phase2_s": None,
+            "gold_s": None,
+        }
+        aborted_info: dict[str, Any] | None = None
+        e2e_aborted = False
+        if args.schedule == "two-stage" and "end-to-end" not in modes_to_run:
+            unload_info: dict[str, Any] = {
+                "attempted": False,
+                "model": args.translator_model,
+                "outcome": "skipped_no_phase1",
+                "duration_s": None,
+            }
+        else:
+            unload_info = {
+                "attempted": False,
+                "model": args.translator_model,
+                "outcome": "skipped_interleaved",
+                "duration_s": None,
+            }
+        invalid_reasons: list[str] = list(real_invalid)
+        diagnostic_warnings: list[str] = []
         try:
-            gold_client = factory(
-                role="judge_gold",
+            judge_client = factory(
+                role="judge",
                 model=args.judge_model,
+                endpoint=args.llm_endpoint,
+                seed=args.seed,
+            )
+            translator_client = factory(
+                role="translator",
+                model=args.translator_model,
                 endpoint=args.llm_endpoint,
                 seed=args.seed,
             )
         except (EndpointNotAllowed, ValueError) as exc:
             print(f"galat: {exc}", file=sys.stderr)
             return 2
-        except LlmError:
-            if "judge_gold_init_error" not in diagnostic_warnings:
-                diagnostic_warnings.append("judge_gold_init_error")
-            gold_client = None
-        if gold_client is not None:
-            _, gold_reasons = _validate_client(gold_client, "judge_gold", args.seed)
-            for reason in gold_reasons:
-                if reason not in diagnostic_warnings:
-                    diagnostic_warnings.append(reason)
-            gold_client_usable = not any(
-                r.endswith(("_health_error", "_health_unusable")) for r in gold_reasons
+
+        raw_max_failures = getattr(getattr(judge_client, "gateway", None), "max_failures", None)
+        llm_max_failures: int | None = (
+            raw_max_failures
+            if isinstance(raw_max_failures, int) and not isinstance(raw_max_failures, bool)
+            else None
+        )
+
+        judge_model_id, judge_reasons = _validate_client(judge_client, "judge", args.seed)
+        translator_model_id, trans_reasons = _validate_client(
+            translator_client, "translator", args.seed
+        )
+        invalid_reasons.extend(judge_reasons)
+        invalid_reasons.extend(trans_reasons)
+
+        gold_client: Any = None
+        gold_client_usable = False
+        if "gold-evidence" in modes_to_run:
+            try:
+                gold_client = factory(
+                    role="judge_gold",
+                    model=args.judge_model,
+                    endpoint=args.llm_endpoint,
+                    seed=args.seed,
+                )
+            except (EndpointNotAllowed, ValueError) as exc:
+                print(f"galat: {exc}", file=sys.stderr)
+                return 2
+            except LlmError:
+                if "judge_gold_init_error" not in diagnostic_warnings:
+                    diagnostic_warnings.append("judge_gold_init_error")
+                gold_client = None
+            if gold_client is not None:
+                _, gold_reasons = _validate_client(gold_client, "judge_gold", args.seed)
+                for reason in gold_reasons:
+                    if reason not in diagnostic_warnings:
+                        diagnostic_warnings.append(reason)
+                gold_client_usable = not any(
+                    r.endswith(("_health_error", "_health_unusable")) for r in gold_reasons
+                )
+
+        if invalid_reasons and any(
+            r.endswith(("_health_error", "_health_unusable")) for r in invalid_reasons
+        ):
+            payload = _build_empty_invalid_payload(
+                stamp=stamp,
+                args=args,
+                judge_model_id=judge_model_id,
+                translator_model_id=translator_model_id,
+                judge_prompt_version=JUDGE_PROMPT_VERSION,
+                translator_prompt_version=TRANSLATOR_PROMPT_VERSION,
+                hashes={
+                    "gold_sha256": gold_sha_before,
+                    "perturbasi_sha256": synth_sha_before,
+                    "config_sha256": config_sha_before,
+                    "before_equals_after": True,
+                },
+                invalid_reasons=invalid_reasons,
+                diagnostic_warnings=diagnostic_warnings,
+                llm_timeout_is_default=llm_timeout_is_default,
+                llm_max_failures=llm_max_failures,
+                calls_recorded=calls_recorded,
+                run_warnings=run_warnings,
+                proxy_labels=cfg.proxy_labels,
+                synth_all=synth_all,
+                pair_meta=pair_meta,
+                real_meta=real_meta,
+                gateway=recorder.gateway_summary(),
+                schedule_effective=schedule_effective,
+                phase_totals=phase_totals,
+                unload_info=unload_info,
+                ram_guard_summary=ram_guard.summary(),
+                progress_file=progress_path.name,
             )
+            _write_json(out_path, payload)
+            _print_report(payload, out_path)
+            _write_progress({"kind": "end", "exit_code": 3, "invalid": True, "aborted": None})
+            return 3
 
-    if invalid_reasons and any(
-        r.endswith(("_health_error", "_health_unusable")) for r in invalid_reasons
-    ):
-        payload = _build_empty_invalid_payload(
-            stamp=stamp,
-            args=args,
-            judge_model_id=judge_model_id,
-            translator_model_id=translator_model_id,
-            judge_prompt_version=JUDGE_PROMPT_VERSION,
-            translator_prompt_version=TRANSLATOR_PROMPT_VERSION,
-            hashes={
-                "gold_sha256": gold_sha_before,
-                "perturbasi_sha256": synth_sha_before,
-                "config_sha256": config_sha_before,
-                "before_equals_after": True,
-            },
-            invalid_reasons=invalid_reasons,
-            diagnostic_warnings=diagnostic_warnings,
-            llm_timeout_is_default=llm_timeout_is_default,
-            llm_max_failures=llm_max_failures,
-            calls_recorded=calls_recorded,
-            run_warnings=run_warnings,
-            proxy_labels=cfg.proxy_labels,
-            synth_all=synth_all,
-            pair_meta=pair_meta,
-            real_meta=real_meta,
-            gateway=recorder.gateway_summary(),
-            schedule_effective=schedule_effective,
-            phase_totals=phase_totals,
-            unload_info=unload_info,
+        # Staging dan pengindeksan PDF gold (pola scripts/eval_translator.py).
+        try:
+            names = er.stage_pdfs(gold, base_dir, eval_dir)
+            index_db.parent.mkdir(parents=True, exist_ok=True)
+            index = RefsIndex(index_db)
+            RefsIndexer(index).sync(eval_dir / "stage")
+        except OSError as exc:
+            print(f"galat: staging/indeks gagal: {exc}", file=sys.stderr)
+            return 2
+
+        gold_by_id = {item.id: item for item in gold.items}
+        doc_ids_by_item: dict[str, int] = {}
+        doc_id_by_sha: dict[str, int] = {}
+        doc_path_by_id: dict[int, str] = {}
+        for item in gold.items:
+            doc = index.get_doc_by_path(names[item.id])
+            if doc is not None and doc.status == "ok":
+                doc_ids_by_item[item.id] = doc.doc_id
+                doc_id_by_sha[doc.sha256] = doc.doc_id
+                doc_path_by_id[doc.doc_id] = doc.path
+                # Pastikan item_shas konsisten dengan SHA yang diindeks.
+                item_shas[item.id] = doc.sha256
+
+        eval_dir.mkdir(parents=True, exist_ok=True)
+        cache_e2e = (
+            SemanticCache(_unique_path(eval_dir, f"verdict_e2e_{stamp}", ".sqlite"))
+            if use_cache
+            else None
         )
-        _write_json(out_path, payload)
-        _print_report(payload, out_path)
-        return 3
-
-    # Staging dan pengindeksan PDF gold (pola scripts/eval_translator.py).
-    try:
-        names = er.stage_pdfs(gold, base_dir, eval_dir)
-        index_db.parent.mkdir(parents=True, exist_ok=True)
-        index = RefsIndex(index_db)
-        RefsIndexer(index).sync(eval_dir / "stage")
-    except OSError as exc:
-        print(f"galat: staging/indeks gagal: {exc}", file=sys.stderr)
-        return 2
-
-    gold_by_id = {item.id: item for item in gold.items}
-    doc_ids_by_item: dict[str, int] = {}
-    doc_id_by_sha: dict[str, int] = {}
-    doc_path_by_id: dict[int, str] = {}
-    for item in gold.items:
-        doc = index.get_doc_by_path(names[item.id])
-        if doc is not None and doc.status == "ok":
-            doc_ids_by_item[item.id] = doc.doc_id
-            doc_id_by_sha[doc.sha256] = doc.doc_id
-            doc_path_by_id[doc.doc_id] = doc.path
-            # Pastikan item_shas konsisten dengan SHA yang diindeks.
-            item_shas[item.id] = doc.sha256
-
-    eval_dir.mkdir(parents=True, exist_ok=True)
-    cache_e2e = (
-        SemanticCache(_unique_path(eval_dir, f"verdict_e2e_{stamp}", ".sqlite"))
-        if use_cache
-        else None
-    )
-    cache_gold = (
-        SemanticCache(_unique_path(eval_dir, f"verdict_gold_{stamp}", ".sqlite"))
-        if use_cache
-        else None
-    )
-    cache_trans = (
-        SemanticCache(_unique_path(eval_dir, f"translator_cache_{stamp}", ".sqlite"))
-        if use_cache
-        else None
-    )
-
-    translator = LlmQueryTranslator(translator_client, cache_trans)
-    retriever = LexicalRetriever(index, translator=translator)
-    judge_e2e = ClaimJudge(judge_client, cache_e2e)
-    judge_gold = (
-        ClaimJudge(gold_client, cache_gold)
-        if ("gold-evidence" in modes_to_run and gold_client_usable and gold_client is not None)
-        else None
-    )
-
-    e2e_items: list[dict[str, Any]] = []
-    gold_ev_items: list[dict[str, Any]] = []
-    test_ids = {entry.item.id for entry in synth_test}
-
-    def _retrieve_pair(spec: _PairSpec, *, phase: str) -> _PendingPair:
-        recorder.set_context(
-            mode="end-to-end",
-            set_name=spec.set_name,
-            item_id=spec.item_id,
-            phase=phase,
+        cache_gold = (
+            SemanticCache(_unique_path(eval_dir, f"verdict_gold_{stamp}", ".sqlite"))
+            if use_cache
+            else None
         )
-        candidate = ClaimCandidate(
-            paragraph_index=0,
-            char_start=0,
-            text=spec.claim_text,
-            keys=spec.keys,
-            doc_ids=(spec.doc_id,),
-            section="",
-            score=0,
-            signals=(),
-            lang=spec.lang_hint,
-        )
-        outcome = spec.active_retriever.retrieve(candidate, [spec.doc_id], top_k=DEFAULT_TOP_K)
-        evidence = [e for e in outcome.evidence if e.doc_id == spec.doc_id]
-        return _PendingPair(
-            item_id=spec.item_id,
-            set_name=spec.set_name,
-            claim_text=spec.claim_text,
-            source_sha256=spec.source_sha256,
-            label=spec.label,
-            bucket=spec.bucket,
-            evidence=evidence,
-            language_category=spec.language_category,
-            split=spec.split,
-            perturbation_type=spec.perturbation_type,
+        cache_trans = (
+            SemanticCache(_unique_path(eval_dir, f"translator_cache_{stamp}", ".sqlite"))
+            if use_cache
+            else None
         )
 
-    def _judge_pair(
-        pending: _PendingPair,
-        *,
-        phase: str,
-        started: float | None = None,
-    ) -> dict[str, Any]:
-        if started is None:
+        translator = LlmQueryTranslator(translator_client, cache_trans)
+        retriever = LexicalRetriever(index, translator=translator)
+        judge_e2e = ClaimJudge(judge_client, cache_e2e)
+        judge_gold = (
+            ClaimJudge(gold_client, cache_gold)
+            if ("gold-evidence" in modes_to_run and gold_client_usable and gold_client is not None)
+            else None
+        )
+
+        e2e_items: list[dict[str, Any]] = []
+        gold_ev_items: list[dict[str, Any]] = []
+        test_ids = {entry.item.id for entry in synth_test}
+
+        def _retrieve_pair(spec: _PairSpec, *, phase: str) -> _PendingPair:
             recorder.set_context(
                 mode="end-to-end",
-                set_name=pending.set_name,
-                item_id=pending.item_id,
+                set_name=spec.set_name,
+                item_id=spec.item_id,
                 phase=phase,
             )
-            t_p2 = time.perf_counter()
+            candidate = ClaimCandidate(
+                paragraph_index=0,
+                char_start=0,
+                text=spec.claim_text,
+                keys=spec.keys,
+                doc_ids=(spec.doc_id,),
+                section="",
+                score=0,
+                signals=(),
+                lang=spec.lang_hint,
+            )
+            outcome = spec.active_retriever.retrieve(candidate, [spec.doc_id], top_k=DEFAULT_TOP_K)
+            evidence = [e for e in outcome.evidence if e.doc_id == spec.doc_id]
+            return _PendingPair(
+                item_id=spec.item_id,
+                set_name=spec.set_name,
+                claim_text=spec.claim_text,
+                source_sha256=spec.source_sha256,
+                label=spec.label,
+                bucket=spec.bucket,
+                evidence=evidence,
+                language_category=spec.language_category,
+                split=spec.split,
+                perturbation_type=spec.perturbation_type,
+            )
+
+        def _judge_pair(
+            pending: _PendingPair,
+            *,
+            phase: str,
+            started: float | None = None,
+        ) -> dict[str, Any]:
+            if started is None:
+                recorder.set_context(
+                    mode="end-to-end",
+                    set_name=pending.set_name,
+                    item_id=pending.item_id,
+                    phase=phase,
+                )
+                t_p2 = time.perf_counter()
+                verdict, issue_type, deg, votes, n_chunks, trunc_chunks, _ = _judge_one(
+                    judge_e2e,
+                    pending.claim_text,
+                    pending.evidence,
+                    pending.source_sha256,
+                    invalid_reasons,
+                    error_code="judge_llm_error",
+                )
+                d2 = time.perf_counter() - t_p2
+                d1 = pending.duration_phase1_s if pending.duration_phase1_s is not None else 0.0
+                return _record_item(
+                    item_id=pending.item_id,
+                    set_name=pending.set_name,
+                    mode="end-to-end",
+                    label=pending.label,
+                    verdict=verdict,
+                    issue_type=issue_type,
+                    degraded_reason=deg,
+                    n_chunks=n_chunks,
+                    truncated_chunks=trunc_chunks,
+                    votes=votes,
+                    duration_s=d1 + d2,
+                    language_category=pending.language_category,
+                    split=pending.split,
+                    perturbation_type=pending.perturbation_type,
+                    duration_phase1_s=d1,
+                    duration_phase2_s=d2,
+                )
             verdict, issue_type, deg, votes, n_chunks, trunc_chunks, _ = _judge_one(
                 judge_e2e,
                 pending.claim_text,
@@ -2495,8 +2876,7 @@ def main(
                 invalid_reasons,
                 error_code="judge_llm_error",
             )
-            d2 = time.perf_counter() - t_p2
-            d1 = pending.duration_phase1_s if pending.duration_phase1_s is not None else 0.0
+            duration_s = time.perf_counter() - started
             return _record_item(
                 item_id=pending.item_id,
                 set_name=pending.set_name,
@@ -2508,339 +2888,397 @@ def main(
                 n_chunks=n_chunks,
                 truncated_chunks=trunc_chunks,
                 votes=votes,
-                duration_s=d1 + d2,
+                duration_s=duration_s,
                 language_category=pending.language_category,
                 split=pending.split,
                 perturbation_type=pending.perturbation_type,
-                duration_phase1_s=d1,
-                duration_phase2_s=d2,
             )
-        verdict, issue_type, deg, votes, n_chunks, trunc_chunks, _ = _judge_one(
-            judge_e2e,
-            pending.claim_text,
-            pending.evidence,
-            pending.source_sha256,
-            invalid_reasons,
-            error_code="judge_llm_error",
-        )
-        duration_s = time.perf_counter() - started
-        return _record_item(
-            item_id=pending.item_id,
-            set_name=pending.set_name,
-            mode="end-to-end",
-            label=pending.label,
-            verdict=verdict,
-            issue_type=issue_type,
-            degraded_reason=deg,
-            n_chunks=n_chunks,
-            truncated_chunks=trunc_chunks,
-            votes=votes,
-            duration_s=duration_s,
-            language_category=pending.language_category,
-            split=pending.split,
-            perturbation_type=pending.perturbation_type,
-        )
 
-    # Untuk memastikan J3s_test selalu dihitung bahkan saat --synth-subset dev.
-    synth_for_e2e = list(synth_selected)
-    if args.synth_subset == "dev":
-        extra_test = [e for e in synth_test if e.item.id not in {x.item.id for x in synth_for_e2e}]
-        synth_for_e2e_test_extra = extra_test
-    else:
-        synth_for_e2e_test_extra = []
+        # Untuk memastikan J3s_test selalu dihitung bahkan saat --synth-subset dev.
+        synth_for_e2e = list(synth_selected)
+        if args.synth_subset == "dev":
+            extra_test = [
+                e for e in synth_test if e.item.id not in {x.item.id for x in synth_for_e2e}
+            ]
+            synth_for_e2e_test_extra = extra_test
+        else:
+            synth_for_e2e_test_extra = []
 
-    e2e_extra_test_rows: list[dict[str, Any]] = []
-    gold_extra_test_rows: list[dict[str, Any]] = []
-    gold_not_run_ids: list[str] = []
+        e2e_extra_test_rows: list[dict[str, Any]] = []
+        gold_extra_test_rows: list[dict[str, Any]] = []
+        gold_not_run_ids: list[str] = []
 
-    for mode_name in modes_to_run:
-        if mode_name == "end-to-end":
-            e2e_specs: list[_PairSpec] = []
-            for item in gold.items:
-                doc_id = doc_ids_by_item.get(item.id)
-                if doc_id is None:
-                    continue
-                claim_lang = item.pair.split("-")[0]
-                hint = claim_lang if claim_lang in {"id", "en"} else "auto"
-                e2e_specs.append(
-                    _PairSpec(
-                        item_id=item.id,
-                        set_name="V-proxy",
-                        claim_text=item.claim,
-                        keys=tuple(item.keys),
-                        lang_hint=hint,
-                        doc_id=doc_id,
-                        source_sha256=item_shas[item.id],
-                        label=cfg.proxy_labels[item.id],
-                        active_retriever=retriever,
-                    )
-                )
-            for entry in synth_selected:
-                base_item = gold_by_id[entry.item.base_id]
-                doc_id = doc_ids_by_item.get(base_item.id)
-                if doc_id is None:
-                    continue
-                d_lang = entry.item.direction.split("-")[0]
-                hint = d_lang if d_lang in {"id", "en"} else "auto"
-                e2e_specs.append(
-                    _PairSpec(
-                        item_id=entry.item.id,
-                        set_name="V-synth",
-                        claim_text=entry.item.claim,
-                        keys=tuple(base_item.keys),
-                        lang_hint=hint,
-                        doc_id=doc_id,
-                        source_sha256=item_shas[base_item.id],
-                        label=entry.item.label,
-                        active_retriever=retriever,
-                        split=entry.split,
-                        perturbation_type=entry.item.perturbation_type,
-                    )
-                )
-            for entry in synth_for_e2e_test_extra:
-                base_item = gold_by_id[entry.item.base_id]
-                doc_id = doc_ids_by_item.get(base_item.id)
-                if doc_id is None:
-                    continue
-                d_lang = entry.item.direction.split("-")[0]
-                hint = d_lang if d_lang in {"id", "en"} else "auto"
-                e2e_specs.append(
-                    _PairSpec(
-                        item_id=entry.item.id,
-                        set_name="V-synth",
-                        claim_text=entry.item.claim,
-                        keys=tuple(base_item.keys),
-                        lang_hint=hint,
-                        doc_id=doc_id,
-                        source_sha256=item_shas[base_item.id],
-                        label=entry.item.label,
-                        active_retriever=retriever,
-                        bucket="extra_test",
-                        split=entry.split,
-                        perturbation_type=entry.item.perturbation_type,
-                    )
-                )
-            for p_entry in pair_entries:
-                target_doc_id = doc_id_by_sha.get(p_entry.target_sha256)
-                if target_doc_id is None:
-                    continue
-                e2e_specs.append(
-                    _PairSpec(
-                        item_id=p_entry.id,
-                        set_name="V-pair",
-                        claim_text=p_entry.claim,
-                        keys=p_entry.keys,
-                        lang_hint=p_entry.claim_lang_hint,
-                        doc_id=target_doc_id,
-                        source_sha256=p_entry.target_sha256,
-                        label=p_entry.label,
-                        active_retriever=retriever,
-                        language_category=p_entry.language_category,
-                    )
-                )
-            if real_entries and real_index is not None:
-                real_retriever = LexicalRetriever(real_index, translator=translator)
-                for r_entry in real_entries:
+        for mode_name in modes_to_run:
+            if mode_name == "end-to-end":
+                e2e_specs: list[_PairSpec] = []
+                for item in gold.items:
+                    doc_id = doc_ids_by_item.get(item.id)
+                    if doc_id is None:
+                        continue
+                    claim_lang = item.pair.split("-")[0]
+                    hint = claim_lang if claim_lang in {"id", "en"} else "auto"
                     e2e_specs.append(
                         _PairSpec(
-                            item_id=r_entry.id,
-                            set_name="V-real",
-                            claim_text=r_entry.claim,
-                            keys=r_entry.keys,
-                            lang_hint=r_entry.lang_hint,
-                            doc_id=r_entry.doc_id,
-                            source_sha256=r_entry.source_sha256,
-                            label=r_entry.label,
-                            active_retriever=real_retriever,
+                            item_id=item.id,
+                            set_name="V-proxy",
+                            claim_text=item.claim,
+                            keys=tuple(item.keys),
+                            lang_hint=hint,
+                            doc_id=doc_id,
+                            source_sha256=item_shas[item.id],
+                            label=cfg.proxy_labels[item.id],
+                            active_retriever=retriever,
                         )
                     )
+                for entry in synth_selected:
+                    base_item = gold_by_id[entry.item.base_id]
+                    doc_id = doc_ids_by_item.get(base_item.id)
+                    if doc_id is None:
+                        continue
+                    d_lang = entry.item.direction.split("-")[0]
+                    hint = d_lang if d_lang in {"id", "en"} else "auto"
+                    e2e_specs.append(
+                        _PairSpec(
+                            item_id=entry.item.id,
+                            set_name="V-synth",
+                            claim_text=entry.item.claim,
+                            keys=tuple(base_item.keys),
+                            lang_hint=hint,
+                            doc_id=doc_id,
+                            source_sha256=item_shas[base_item.id],
+                            label=entry.item.label,
+                            active_retriever=retriever,
+                            split=entry.split,
+                            perturbation_type=entry.item.perturbation_type,
+                        )
+                    )
+                for entry in synth_for_e2e_test_extra:
+                    base_item = gold_by_id[entry.item.base_id]
+                    doc_id = doc_ids_by_item.get(base_item.id)
+                    if doc_id is None:
+                        continue
+                    d_lang = entry.item.direction.split("-")[0]
+                    hint = d_lang if d_lang in {"id", "en"} else "auto"
+                    e2e_specs.append(
+                        _PairSpec(
+                            item_id=entry.item.id,
+                            set_name="V-synth",
+                            claim_text=entry.item.claim,
+                            keys=tuple(base_item.keys),
+                            lang_hint=hint,
+                            doc_id=doc_id,
+                            source_sha256=item_shas[base_item.id],
+                            label=entry.item.label,
+                            active_retriever=retriever,
+                            bucket="extra_test",
+                            split=entry.split,
+                            perturbation_type=entry.item.perturbation_type,
+                        )
+                    )
+                for p_entry in pair_entries:
+                    target_doc_id = doc_id_by_sha.get(p_entry.target_sha256)
+                    if target_doc_id is None:
+                        continue
+                    e2e_specs.append(
+                        _PairSpec(
+                            item_id=p_entry.id,
+                            set_name="V-pair",
+                            claim_text=p_entry.claim,
+                            keys=p_entry.keys,
+                            lang_hint=p_entry.claim_lang_hint,
+                            doc_id=target_doc_id,
+                            source_sha256=p_entry.target_sha256,
+                            label=p_entry.label,
+                            active_retriever=retriever,
+                            language_category=p_entry.language_category,
+                        )
+                    )
+                if real_entries and real_index is not None:
+                    real_retriever = LexicalRetriever(real_index, translator=translator)
+                    for r_entry in real_entries:
+                        e2e_specs.append(
+                            _PairSpec(
+                                item_id=r_entry.id,
+                                set_name="V-real",
+                                claim_text=r_entry.claim,
+                                keys=r_entry.keys,
+                                lang_hint=r_entry.lang_hint,
+                                doc_id=r_entry.doc_id,
+                                source_sha256=r_entry.source_sha256,
+                                label=r_entry.label,
+                                active_retriever=real_retriever,
+                            )
+                        )
 
-            if schedule_effective == "interleaved":
-                for spec in e2e_specs:
-                    started = time.perf_counter()
-                    pending = _retrieve_pair(spec, phase="interleaved")
-                    try:
-                        row = _judge_pair(pending, phase="interleaved", started=started)
-                    except ThinkNotHonored:
-                        e2e_aborted = True
-                        if "judge_think_not_honored" not in invalid_reasons:
-                            invalid_reasons.append("judge_think_not_honored")
-                        aborted_info = {
-                            "reason": "judge_think_not_honored",
-                            "phase": "interleaved",
-                            "n_judged": len(e2e_items) + len(e2e_extra_test_rows),
-                        }
-                        break
-                    if spec.bucket == "extra_test":
-                        e2e_extra_test_rows.append(row)
-                    else:
-                        e2e_items.append(row)
-            else:
-                pending_pairs: list[_PendingPair] = []
-                t_p1_total = time.perf_counter()
-                for spec in e2e_specs:
-                    t_p1 = time.perf_counter()
-                    pending = _retrieve_pair(spec, phase="phase1")
-                    pending.duration_phase1_s = time.perf_counter() - t_p1
-                    pending_pairs.append(pending)
-                phase_totals["phase1_s"] = round(time.perf_counter() - t_p1_total, 4)
-
-                if args.translator_model == args.judge_model:
-                    unload_info = {
-                        "attempted": False,
-                        "model": args.translator_model,
-                        "outcome": "skipped_same_model",
-                        "duration_s": None,
-                    }
-                else:
-                    trans_gw = getattr(translator_client, "gateway", None)
-                    unload_fn = getattr(trans_gw, "unload_model", None)
-                    if not callable(unload_fn):
-                        unload_info = {
-                            "attempted": False,
-                            "model": args.translator_model,
-                            "outcome": "skipped_not_supported",
-                            "duration_s": None,
-                        }
-                    else:
-                        t_un = time.perf_counter()
-                        un_outcome = unload_fn(args.translator_model, timeout=UNLOAD_TIMEOUT_S)
-                        un_wall = round(time.perf_counter() - t_un, 4)
-                        phase_totals["unload_s"] = un_wall
-                        un_dur = recorder.unloads[-1]["duration_s"] if recorder.unloads else un_wall
-                        unload_info = {
-                            "attempted": True,
-                            "model": args.translator_model,
-                            "outcome": un_outcome,
-                            "duration_s": un_dur,
-                        }
-                        if (
-                            un_outcome != "ok"
-                            and not str(un_outcome).startswith("skipped_")
-                            and "translator_unload_failed" not in run_warnings
-                        ):
-                            run_warnings.append("translator_unload_failed")
-
-                t_p2_total = time.perf_counter()
-                try:
-                    for pending in pending_pairs:
+                if schedule_effective == "interleaved":
+                    total_e2e = len(e2e_specs)
+                    for idx_e2e, spec in enumerate(e2e_specs, start=1):
+                        started = time.perf_counter()
                         try:
-                            row = _judge_pair(pending, phase="phase2")
+                            pending = _retrieve_pair(spec, phase="interleaved")
+                            ram_guard.raise_if_tripped()
+                            row = _judge_pair(pending, phase="interleaved", started=started)
                         except ThinkNotHonored:
                             e2e_aborted = True
                             if "judge_think_not_honored" not in invalid_reasons:
                                 invalid_reasons.append("judge_think_not_honored")
                             aborted_info = {
                                 "reason": "judge_think_not_honored",
-                                "phase": "phase2",
+                                "phase": "interleaved",
                                 "n_judged": len(e2e_items) + len(e2e_extra_test_rows),
                             }
+                            _write_progress(
+                                {
+                                    "kind": "abort",
+                                    "reason": "judge_think_not_honored",
+                                    "phase": "interleaved",
+                                }
+                            )
                             break
-                        if pending.bucket == "extra_test":
+                        except RamLow:
+                            e2e_aborted = True
+                            aborted_info = _record_ram_abort(
+                                "interleaved",
+                                len(e2e_items) + len(e2e_extra_test_rows),
+                            )
+                            break
+                        if spec.bucket == "extra_test":
                             e2e_extra_test_rows.append(row)
                         else:
                             e2e_items.append(row)
-                finally:
-                    phase_totals["phase2_s"] = round(time.perf_counter() - t_p2_total, 4)
-        else:
-            if e2e_aborted:
-                continue
-            t_gold_total = time.perf_counter()
-            gold_tasks: list[
-                tuple[str, str, int, Any, str, str, str, str | None, str | None, bool]
-            ] = []
-            for item in gold.items:
-                doc_id = doc_ids_by_item.get(item.id)
-                if doc_id is None:
-                    continue
-                gold_tasks.append(
-                    (
-                        item.id,
-                        "V-proxy",
-                        doc_id,
-                        item,
-                        item.claim,
-                        item_shas[item.id],
-                        cfg.proxy_labels[item.id],
-                        None,
-                        None,
-                        False,
-                    )
-                )
-            for entry in synth_selected:
-                base_item = gold_by_id[entry.item.base_id]
-                doc_id = doc_ids_by_item.get(base_item.id)
-                if doc_id is None:
-                    continue
-                gold_tasks.append(
-                    (
-                        entry.item.id,
-                        "V-synth",
-                        doc_id,
-                        base_item,
-                        entry.item.claim,
-                        item_shas[base_item.id],
-                        entry.item.label,
-                        entry.split,
-                        entry.item.perturbation_type,
-                        False,
-                    )
-                )
-            for entry in synth_for_e2e_test_extra:
-                base_item = gold_by_id[entry.item.base_id]
-                doc_id = doc_ids_by_item.get(base_item.id)
-                if doc_id is None:
-                    continue
-                gold_tasks.append(
-                    (
-                        entry.item.id,
-                        "V-synth",
-                        doc_id,
-                        base_item,
-                        entry.item.claim,
-                        item_shas[base_item.id],
-                        entry.item.label,
-                        entry.split,
-                        entry.item.perturbation_type,
-                        True,
-                    )
-                )
-
-            try:
-                if not gold_client_usable or judge_gold is None:
-                    gold_not_run_ids = [t[0] for t in gold_tasks]
+                        _emit_pair_progress("interleaved", idx_e2e, total_e2e, row)
                 else:
-                    chunks_cache: dict[int, list[Any]] = {}
-                    for idx, (
-                        task_id,
-                        set_name,
-                        doc_id,
-                        ev_source,
-                        claim_text,
-                        source_sha256,
-                        label,
-                        split,
-                        perturbation_type,
-                        is_extra_test,
-                    ) in enumerate(gold_tasks):
-                        chunks = chunks_cache.setdefault(doc_id, index.chunks_for_doc(doc_id))
-                        ev = build_gold_evidence(
-                            chunks,
-                            path=doc_path_by_id[doc_id],
-                            gold_anchor=ev_source.gold_anchor,
-                            gold_pages=ev_source.gold_pages,
-                            max_chunks=judge_gold.max_chunks,
+                    pending_pairs: list[_PendingPair] = []
+                    total_e2e = len(e2e_specs)
+                    t_p1_total = time.perf_counter()
+                    try:
+                        for idx_p1, spec in enumerate(e2e_specs, start=1):
+                            t_p1 = time.perf_counter()
+                            pending = _retrieve_pair(spec, phase="phase1")
+                            ram_guard.raise_if_tripped()
+                            d1 = time.perf_counter() - t_p1
+                            pending.duration_phase1_s = d1
+                            pending_pairs.append(pending)
+                            _emit_retrieve_progress(idx_p1, total_e2e, spec, pending, d1)
+                    except RamLow:
+                        e2e_aborted = True
+                        aborted_info = _record_ram_abort(
+                            "phase1",
+                            len(e2e_items) + len(e2e_extra_test_rows),
                         )
-                        recorder.set_context(
-                            mode="gold-evidence",
-                            set_name=set_name,
-                            item_id=task_id,
-                            phase="gold",
+                        unload_info = {
+                            "attempted": False,
+                            "model": args.translator_model,
+                            "outcome": "skipped_aborted",
+                            "duration_s": None,
+                        }
+                    finally:
+                        phase_totals["phase1_s"] = round(time.perf_counter() - t_p1_total, 4)
+
+                    if not e2e_aborted:
+                        _write_progress(
+                            {
+                                "kind": "phase",
+                                "name": "phase1_done",
+                                "duration_s": phase_totals["phase1_s"],
+                            }
                         )
-                        started = time.perf_counter()
+                        if args.translator_model == args.judge_model:
+                            unload_info = {
+                                "attempted": False,
+                                "model": args.translator_model,
+                                "outcome": "skipped_same_model",
+                                "duration_s": None,
+                            }
+                        else:
+                            trans_gw = getattr(translator_client, "gateway", None)
+                            unload_fn = getattr(trans_gw, "unload_model", None)
+                            if not callable(unload_fn):
+                                unload_info = {
+                                    "attempted": False,
+                                    "model": args.translator_model,
+                                    "outcome": "skipped_not_supported",
+                                    "duration_s": None,
+                                }
+                            else:
+                                t_un = time.perf_counter()
+                                un_outcome = unload_fn(
+                                    args.translator_model, timeout=UNLOAD_TIMEOUT_S
+                                )
+                                un_wall = round(time.perf_counter() - t_un, 4)
+                                phase_totals["unload_s"] = un_wall
+                                un_dur = (
+                                    recorder.unloads[-1]["duration_s"]
+                                    if recorder.unloads
+                                    else un_wall
+                                )
+                                unload_info = {
+                                    "attempted": True,
+                                    "model": args.translator_model,
+                                    "outcome": un_outcome,
+                                    "duration_s": un_dur,
+                                }
+                                if (
+                                    un_outcome != "ok"
+                                    and not str(un_outcome).startswith("skipped_")
+                                    and "translator_unload_failed" not in run_warnings
+                                ):
+                                    run_warnings.append("translator_unload_failed")
+
+                        total_p2 = len(pending_pairs)
+                        t_p2_total = time.perf_counter()
                         try:
-                            verdict, issue_type, deg, votes, n_chunks, trunc_chunks, unavailable = (
-                                _judge_one(
+                            for idx_p2, pending in enumerate(pending_pairs, start=1):
+                                try:
+                                    row = _judge_pair(pending, phase="phase2")
+                                except ThinkNotHonored:
+                                    e2e_aborted = True
+                                    if "judge_think_not_honored" not in invalid_reasons:
+                                        invalid_reasons.append("judge_think_not_honored")
+                                    aborted_info = {
+                                        "reason": "judge_think_not_honored",
+                                        "phase": "phase2",
+                                        "n_judged": len(e2e_items) + len(e2e_extra_test_rows),
+                                    }
+                                    _write_progress(
+                                        {
+                                            "kind": "abort",
+                                            "reason": "judge_think_not_honored",
+                                            "phase": "phase2",
+                                        }
+                                    )
+                                    break
+                                except RamLow:
+                                    e2e_aborted = True
+                                    aborted_info = _record_ram_abort(
+                                        "phase2",
+                                        len(e2e_items) + len(e2e_extra_test_rows),
+                                    )
+                                    break
+                                if pending.bucket == "extra_test":
+                                    e2e_extra_test_rows.append(row)
+                                else:
+                                    e2e_items.append(row)
+                                _emit_pair_progress("phase2", idx_p2, total_p2, row)
+                        finally:
+                            phase_totals["phase2_s"] = round(time.perf_counter() - t_p2_total, 4)
+                        if not e2e_aborted:
+                            _write_progress(
+                                {
+                                    "kind": "phase",
+                                    "name": "phase2_done",
+                                    "duration_s": phase_totals["phase2_s"],
+                                }
+                            )
+            else:
+                if e2e_aborted:
+                    continue
+                t_gold_total = time.perf_counter()
+                gold_tasks: list[
+                    tuple[str, str, int, Any, str, str, str, str | None, str | None, bool]
+                ] = []
+                for item in gold.items:
+                    doc_id = doc_ids_by_item.get(item.id)
+                    if doc_id is None:
+                        continue
+                    gold_tasks.append(
+                        (
+                            item.id,
+                            "V-proxy",
+                            doc_id,
+                            item,
+                            item.claim,
+                            item_shas[item.id],
+                            cfg.proxy_labels[item.id],
+                            None,
+                            None,
+                            False,
+                        )
+                    )
+                for entry in synth_selected:
+                    base_item = gold_by_id[entry.item.base_id]
+                    doc_id = doc_ids_by_item.get(base_item.id)
+                    if doc_id is None:
+                        continue
+                    gold_tasks.append(
+                        (
+                            entry.item.id,
+                            "V-synth",
+                            doc_id,
+                            base_item,
+                            entry.item.claim,
+                            item_shas[base_item.id],
+                            entry.item.label,
+                            entry.split,
+                            entry.item.perturbation_type,
+                            False,
+                        )
+                    )
+                for entry in synth_for_e2e_test_extra:
+                    base_item = gold_by_id[entry.item.base_id]
+                    doc_id = doc_ids_by_item.get(base_item.id)
+                    if doc_id is None:
+                        continue
+                    gold_tasks.append(
+                        (
+                            entry.item.id,
+                            "V-synth",
+                            doc_id,
+                            base_item,
+                            entry.item.claim,
+                            item_shas[base_item.id],
+                            entry.item.label,
+                            entry.split,
+                            entry.item.perturbation_type,
+                            True,
+                        )
+                    )
+
+                gold_aborted = False
+                try:
+                    if not gold_client_usable or judge_gold is None:
+                        gold_not_run_ids = [t[0] for t in gold_tasks]
+                        gold_aborted = True
+                    else:
+                        total_gold = len(gold_tasks)
+                        chunks_cache: dict[int, list[Any]] = {}
+                        for idx, (
+                            task_id,
+                            set_name,
+                            doc_id,
+                            ev_source,
+                            claim_text,
+                            source_sha256,
+                            label,
+                            split,
+                            perturbation_type,
+                            is_extra_test,
+                        ) in enumerate(gold_tasks):
+                            chunks = chunks_cache.setdefault(doc_id, index.chunks_for_doc(doc_id))
+                            ev = build_gold_evidence(
+                                chunks,
+                                path=doc_path_by_id[doc_id],
+                                gold_anchor=ev_source.gold_anchor,
+                                gold_pages=ev_source.gold_pages,
+                                max_chunks=judge_gold.max_chunks,
+                            )
+                            recorder.set_context(
+                                mode="gold-evidence",
+                                set_name=set_name,
+                                item_id=task_id,
+                                phase="gold",
+                            )
+                            started = time.perf_counter()
+                            try:
+                                (
+                                    verdict,
+                                    issue_type,
+                                    deg,
+                                    votes,
+                                    n_chunks,
+                                    trunc_chunks,
+                                    unavailable,
+                                ) = _judge_one(
                                     judge_gold,
                                     claim_text,
                                     ev,
@@ -2848,239 +3286,285 @@ def main(
                                     diagnostic_warnings,
                                     error_code="gold_evidence_llm_error",
                                 )
+                            except ThinkNotHonored:
+                                gold_aborted = True
+                                if "judge_think_not_honored" not in diagnostic_warnings:
+                                    diagnostic_warnings.append("judge_think_not_honored")
+                                gold_not_run_ids.extend(t[0] for t in gold_tasks[idx:])
+                                _write_progress(
+                                    {
+                                        "kind": "abort",
+                                        "reason": "judge_think_not_honored",
+                                        "phase": "gold",
+                                    }
+                                )
+                                break
+                            except RamLow:
+                                gold_aborted = True
+                                aborted_info = _record_ram_abort(
+                                    "gold",
+                                    len(gold_ev_items) + len(gold_extra_test_rows),
+                                )
+                                gold_not_run_ids.extend(t[0] for t in gold_tasks[idx:])
+                                break
+                            if unavailable:
+                                gold_aborted = True
+                                gold_not_run_ids.extend(t[0] for t in gold_tasks[idx:])
+                                break
+                            row = _record_item(
+                                item_id=task_id,
+                                set_name=set_name,
+                                mode="gold-evidence",
+                                label=label,
+                                verdict=verdict,
+                                issue_type=issue_type,
+                                degraded_reason=deg,
+                                n_chunks=n_chunks,
+                                truncated_chunks=trunc_chunks,
+                                votes=votes,
+                                duration_s=time.perf_counter() - started,
+                                split=split,
+                                perturbation_type=perturbation_type,
+                                excluded_from_diagnostic=(deg == "llm_error"),
                             )
-                        except ThinkNotHonored:
-                            if "judge_think_not_honored" not in diagnostic_warnings:
-                                diagnostic_warnings.append("judge_think_not_honored")
-                            gold_not_run_ids.extend(t[0] for t in gold_tasks[idx:])
-                            break
-                        if unavailable:
-                            gold_not_run_ids.extend(t[0] for t in gold_tasks[idx:])
-                            break
-                        row = _record_item(
-                            item_id=task_id,
-                            set_name=set_name,
-                            mode="gold-evidence",
-                            label=label,
-                            verdict=verdict,
-                            issue_type=issue_type,
-                            degraded_reason=deg,
-                            n_chunks=n_chunks,
-                            truncated_chunks=trunc_chunks,
-                            votes=votes,
-                            duration_s=time.perf_counter() - started,
-                            split=split,
-                            perturbation_type=perturbation_type,
-                            excluded_from_diagnostic=(deg == "llm_error"),
-                        )
-                        if is_extra_test:
-                            gold_extra_test_rows.append(row)
-                        else:
-                            gold_ev_items.append(row)
-            finally:
-                phase_totals["gold_s"] = round(time.perf_counter() - t_gold_total, 4)
+                            if is_extra_test:
+                                gold_extra_test_rows.append(row)
+                            else:
+                                gold_ev_items.append(row)
+                            _emit_pair_progress("gold", idx + 1, total_gold, row)
+                finally:
+                    phase_totals["gold_s"] = round(time.perf_counter() - t_gold_total, 4)
+                if not gold_aborted:
+                    _write_progress(
+                        {
+                            "kind": "phase",
+                            "name": "gold_done",
+                            "duration_s": phase_totals["gold_s"],
+                        }
+                    )
 
-    if (
-        "judge" in recorder.think_leak_after_probe_roles
-        and "judge_think_leak_after_probe" not in run_warnings
-    ):
-        run_warnings.append("judge_think_leak_after_probe")
-    if (
-        "judge_gold" in recorder.think_leak_after_probe_roles
-        and "judge_think_leak_after_probe" not in diagnostic_warnings
-    ):
-        diagnostic_warnings.append("judge_think_leak_after_probe")
-
-    if hash_hook is not None:
-        hash_hook()
-
-    gold_sha_after = _sha256_file(args.gold)
-    config_sha_after = _sha256_file(args.config)
-    synth_sha_after = _sha256_file(synth_path)
-    before_equals_after = (
-        gold_sha_before == gold_sha_after
-        and config_sha_before == config_sha_after
-        and synth_sha_before == synth_sha_after
-    )
-    if not before_equals_after:
-        invalid_reasons.append("input_hash_changed")
-
-    gold_valid_items = [r for r in gold_ev_items if not r.get("excluded_from_diagnostic")]
-    gold_valid_extra_test = [
-        r for r in gold_extra_test_rows if not r.get("excluded_from_diagnostic")
-    ]
-    gold_n_run = len(gold_ev_items) + len(gold_extra_test_rows)
-    gold_n_excluded = sum(1 for r in gold_ev_items if r.get("excluded_from_diagnostic")) + sum(
-        1 for r in gold_extra_test_rows if r.get("excluded_from_diagnostic")
-    )
-    gold_status = ""
-    if "gold-evidence" in modes_to_run and not e2e_aborted:
-        if not gold_client_usable or gold_not_run_ids:
-            gold_status = "aborted"
-        elif gold_n_excluded > 0:
-            gold_status = "partial"
-        else:
-            gold_status = "ok"
         if (
-            args.mode == "gold-evidence"
-            and gold_status == "aborted"
-            and "gold_evidence_aborted" not in invalid_reasons
+            "judge" in recorder.think_leak_after_probe_roles
+            and "judge_think_leak_after_probe" not in run_warnings
         ):
-            invalid_reasons.append("gold_evidence_aborted")
+            run_warnings.append("judge_think_leak_after_probe")
+        if (
+            "judge_gold" in recorder.think_leak_after_probe_roles
+            and "judge_think_leak_after_probe" not in diagnostic_warnings
+        ):
+            diagnostic_warnings.append("judge_think_leak_after_probe")
 
-    if calls_recorded and recorder.calls:
-        grouped_calls: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
-        for c in recorder.calls:
-            ckey = (str(c.get("mode", "")), str(c.get("set", "")), str(c.get("id", "")))
-            grouped_calls.setdefault(ckey, []).append(c)
-        for row in e2e_items:
-            if row.get("set") != "V-proxy":
-                continue
-            rkey = (str(row.get("mode", "")), str(row.get("set", "")), str(row.get("id", "")))
-            pair_load, pair_excl = compute_pair_load_durations(row, grouped_calls.get(rkey, ()))
-            row["load_duration_s"] = pair_load
-            row["duration_excl_load_s"] = pair_excl
+        if hash_hook is not None:
+            hash_hook()
 
-    e2e_synth_rows = [r for r in e2e_items if r["set"] == "V-synth"]
-    e2e_synth_test_rows = [r for r in e2e_synth_rows if r["id"] in test_ids] + e2e_extra_test_rows
-    j5_result = eval_j5(e2e_items)
-    j5_result.update(compute_j5_variants(e2e_items, recorder.calls, calls_recorded=calls_recorded))
-    j5_result = annotate_j5(j5_result)
-    criteria: dict[str, Any] = {
-        "J1p": eval_j1p(e2e_items),
-        "J2": eval_j2(judge_e2e.stats),
-        "J3s": eval_j3s(e2e_synth_rows, is_dev_subset=(args.synth_subset == "dev")),
-        "J3s_test": eval_j3s(e2e_synth_test_rows),
-        "J4": eval_j4(e2e_items),
-        "J5": j5_result,
-        "J7": eval_j7(e2e_items),
-        "J1r": eval_j1r(e2e_items),
-        "J3r": eval_j3r(e2e_items),
-        "J3p": eval_j3p(e2e_items),
-        "J6": eval_j6(e2e_items),
-    }
+        gold_sha_after = _sha256_file(args.gold)
+        config_sha_after = _sha256_file(args.config)
+        synth_sha_after = _sha256_file(synth_path)
+        before_equals_after = (
+            gold_sha_before == gold_sha_after
+            and config_sha_before == config_sha_after
+            and synth_sha_before == synth_sha_after
+        )
+        if not before_equals_after:
+            invalid_reasons.append("input_hash_changed")
 
-    k1_map: dict[str, Any] = {}
-    trunc_map: dict[str, Any] = {}
-    if "end-to-end" in modes_to_run:
-        k1_map["end-to-end"] = compute_k1_summary(e2e_items)
-        trunc_map["end-to-end"] = compute_truncation_summary(e2e_items)
-    if "gold-evidence" in modes_to_run and not e2e_aborted:
-        k1_map["gold-evidence"] = compute_k1_summary(gold_valid_items)
-        trunc_map["gold-evidence"] = compute_truncation_summary(gold_valid_items)
+        gold_valid_items = [r for r in gold_ev_items if not r.get("excluded_from_diagnostic")]
+        gold_valid_extra_test = [
+            r for r in gold_extra_test_rows if not r.get("excluded_from_diagnostic")
+        ]
+        gold_n_run = len(gold_ev_items) + len(gold_extra_test_rows)
+        gold_n_excluded = sum(1 for r in gold_ev_items if r.get("excluded_from_diagnostic")) + sum(
+            1 for r in gold_extra_test_rows if r.get("excluded_from_diagnostic")
+        )
+        gold_status = ""
+        if "gold-evidence" in modes_to_run and not e2e_aborted:
+            if not gold_client_usable or gold_not_run_ids:
+                gold_status = "aborted"
+            elif gold_n_excluded > 0:
+                gold_status = "partial"
+            else:
+                gold_status = "ok"
+            if (
+                args.mode == "gold-evidence"
+                and gold_status == "aborted"
+                and "gold_evidence_aborted" not in invalid_reasons
+            ):
+                invalid_reasons.append("gold_evidence_aborted")
 
-    sets_summary: dict[str, Any] = {
-        "V-proxy": {
-            "n": len(gold.items),
-            "counts_by_label": dict(sorted(Counter(cfg.proxy_labels.values()).items())),
-        },
-        "V-synth": {
-            "n": len(synth_selected),
-            "total_n": len(synth_all),
-            "subset": args.synth_subset,
-            "counts_by_label": dict(sorted(Counter(e.item.label for e in synth_selected).items())),
-            "counts_by_type": dict(
-                sorted(Counter(e.item.perturbation_type for e in synth_selected).items())
-            ),
-            "counts_by_split": dict(sorted(Counter(e.split for e in synth_all).items())),
-        },
-        "V-pair": pair_meta,
-        "V-real": real_meta,
-    }
+        if calls_recorded and recorder.calls:
+            grouped_calls: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+            for c in recorder.calls:
+                ckey = (str(c.get("mode", "")), str(c.get("set", "")), str(c.get("id", "")))
+                grouped_calls.setdefault(ckey, []).append(c)
+            for row in e2e_items:
+                if row.get("set") != "V-proxy":
+                    continue
+                rkey = (str(row.get("mode", "")), str(row.get("set", "")), str(row.get("id", "")))
+                pair_load, pair_excl = compute_pair_load_durations(row, grouped_calls.get(rkey, ()))
+                row["load_duration_s"] = pair_load
+                row["duration_excl_load_s"] = pair_excl
 
-    think_injected_any = any(
-        c["role"] in {"judge", "judge_gold"} and c.get("think_injected") is True
-        for c in recorder.calls
-    )
-    payload: dict[str, Any] = {
-        "schema_version": SCHEMA_VERSION,
-        "invalid_run": bool(invalid_reasons),
-        "invalid_reasons": invalid_reasons,
-        "diagnostic_warnings": diagnostic_warnings,
-        "run": {
-            "timestamp_utc": stamp,
-            "mode": args.mode,
-            "schedule": args.schedule,
-            "schedule_effective": schedule_effective,
-            "judge_think": args.judge_think,
-            "think_injected": think_injected_any,
-            "phase_totals": phase_totals,
-            "aborted": aborted_info,
-            "seed": args.seed,
-            "temperature": 0,
-            "temperature_source": "konstanta_klien",
-            "judge_model_id": judge_model_id,
-            "translator_model_id": translator_model_id,
-            "judge_prompt_version": JUDGE_PROMPT_VERSION,
-            "translator_prompt_version": TRANSLATOR_PROMPT_VERSION,
-            "synth_subset": args.synth_subset,
-            "llm_timeout_s": args.llm_timeout,
-            "llm_timeout_is_default": llm_timeout_is_default,
-            "llm_max_failures": llm_max_failures,
-            "calls_recorded": calls_recorded,
-            "warnings": run_warnings,
-            "criteria_revision": {
-                "id": CRITERIA_REVISION_ID,
-                "J5": {"gating": False, "label": J5_REVISION_LABEL},
-            },
-            "hashes": {
-                "gold_sha256": gold_sha_before,
-                "perturbasi_sha256": synth_sha_before,
-                "config_sha256": config_sha_before,
-                "before_equals_after": before_equals_after,
-            },
-        },
-        "sets": sets_summary,
-        "items": e2e_items + gold_ev_items,
-        "criteria": criteria,
-        "info": {
-            "findings_without_evidence": compute_findings_without_evidence(e2e_items),
-            "v_pair_unsupported": compute_v_pair_unsupported(e2e_items),
-            "cli_gate": compute_cli_gate(criteria, invalid_run=bool(invalid_reasons)),
-        },
-        "k1": k1_map,
-        "truncation": trunc_map,
-        "strata": compute_strata(e2e_items),
-        "stats": {
-            "judge_e2e": dict(judge_e2e.stats),
-            "judge_gold": dict(judge_gold.stats) if judge_gold is not None else {},
-            "translator": dict(translator.stats),
-        },
-        "unload": unload_info,
-        "load_summary": recorder.load_summary(),
-        "llm_calls": recorder.calls,
-        "llm_summary": recorder.summarize(),
-        "gateway": recorder.gateway_summary(),
-    }
-
-    if "gold-evidence" in modes_to_run and not e2e_aborted:
-        gold_synth_rows = [r for r in gold_valid_items if r["set"] == "V-synth"]
-        gold_synth_test = [
-            r for r in gold_synth_rows if r["id"] in test_ids
-        ] + gold_valid_extra_test
-        gold_stats = dict(judge_gold.stats) if judge_gold is not None else {}
-        payload["diagnostic_gold_evidence"] = {
-            "note": "diagnostik, tidak sebanding",
-            "status": gold_status,
-            "n_run": gold_n_run,
-            "n_excluded": gold_n_excluded,
-            "not_run_ids": gold_not_run_ids,
-            "warnings": list(diagnostic_warnings),
-            "J1p": eval_j1p(gold_valid_items, diagnostic=True),
-            "J2": eval_j2(gold_stats, diagnostic=True),
-            "J3s": eval_j3s(gold_synth_rows, diagnostic=True),
-            "J3s_test": eval_j3s(gold_synth_test, diagnostic=True),
-            "J4": eval_j4(gold_valid_items, diagnostic=True),
-            "J5": eval_j5(gold_valid_items, diagnostic=True),
-            "J6": eval_j6(gold_valid_items),
-            "info": {
-                "findings_without_evidence": compute_findings_without_evidence(gold_valid_items),
-            },
+        e2e_synth_rows = [r for r in e2e_items if r["set"] == "V-synth"]
+        e2e_synth_test_rows = [
+            r for r in e2e_synth_rows if r["id"] in test_ids
+        ] + e2e_extra_test_rows
+        j5_result = eval_j5(e2e_items)
+        j5_result.update(
+            compute_j5_variants(e2e_items, recorder.calls, calls_recorded=calls_recorded)
+        )
+        j5_result = annotate_j5(j5_result)
+        criteria: dict[str, Any] = {
+            "J1p": eval_j1p(e2e_items),
+            "J2": eval_j2(judge_e2e.stats),
+            "J3s": eval_j3s(e2e_synth_rows, is_dev_subset=(args.synth_subset == "dev")),
+            "J3s_test": eval_j3s(e2e_synth_test_rows),
+            "J4": eval_j4(e2e_items),
+            "J5": j5_result,
+            "J7": eval_j7(e2e_items),
+            "J1r": eval_j1r(e2e_items),
+            "J3r": eval_j3r(e2e_items),
+            "J3p": eval_j3p(e2e_items),
+            "J6": eval_j6(e2e_items),
         }
 
-    _write_json(out_path, payload)
-    _print_report(payload, out_path)
-    return 3 if invalid_reasons else 0
+        k1_map: dict[str, Any] = {}
+        trunc_map: dict[str, Any] = {}
+        if "end-to-end" in modes_to_run:
+            k1_map["end-to-end"] = compute_k1_summary(e2e_items)
+            trunc_map["end-to-end"] = compute_truncation_summary(e2e_items)
+        if "gold-evidence" in modes_to_run and not e2e_aborted:
+            k1_map["gold-evidence"] = compute_k1_summary(gold_valid_items)
+            trunc_map["gold-evidence"] = compute_truncation_summary(gold_valid_items)
+
+        sets_summary: dict[str, Any] = {
+            "V-proxy": {
+                "n": len(gold.items),
+                "counts_by_label": dict(sorted(Counter(cfg.proxy_labels.values()).items())),
+            },
+            "V-synth": {
+                "n": len(synth_selected),
+                "total_n": len(synth_all),
+                "subset": args.synth_subset,
+                "counts_by_label": dict(
+                    sorted(Counter(e.item.label for e in synth_selected).items())
+                ),
+                "counts_by_type": dict(
+                    sorted(Counter(e.item.perturbation_type for e in synth_selected).items())
+                ),
+                "counts_by_split": dict(sorted(Counter(e.split for e in synth_all).items())),
+            },
+            "V-pair": pair_meta,
+            "V-real": real_meta,
+        }
+
+        think_injected_any = any(
+            c["role"] in {"judge", "judge_gold"} and c.get("think_injected") is True
+            for c in recorder.calls
+        )
+        payload: dict[str, Any] = {
+            "schema_version": SCHEMA_VERSION,
+            "invalid_run": bool(invalid_reasons),
+            "invalid_reasons": invalid_reasons,
+            "diagnostic_warnings": diagnostic_warnings,
+            "run": {
+                "timestamp_utc": stamp,
+                "mode": args.mode,
+                "schedule": args.schedule,
+                "schedule_effective": schedule_effective,
+                "judge_think": args.judge_think,
+                "think_injected": think_injected_any,
+                "phase_totals": phase_totals,
+                "aborted": aborted_info,
+                "seed": args.seed,
+                "temperature": 0,
+                "temperature_source": "konstanta_klien",
+                "judge_model_id": judge_model_id,
+                "translator_model_id": translator_model_id,
+                "judge_prompt_version": JUDGE_PROMPT_VERSION,
+                "translator_prompt_version": TRANSLATOR_PROMPT_VERSION,
+                "synth_subset": args.synth_subset,
+                "llm_timeout_s": args.llm_timeout,
+                "llm_timeout_is_default": llm_timeout_is_default,
+                "llm_max_failures": llm_max_failures,
+                "calls_recorded": calls_recorded,
+                "ram_guard": ram_guard.summary(),
+                "progress_file": progress_path.name,
+                "warnings": run_warnings,
+                "criteria_revision": {
+                    "id": CRITERIA_REVISION_ID,
+                    "J5": {"gating": False, "label": J5_REVISION_LABEL},
+                },
+                "hashes": {
+                    "gold_sha256": gold_sha_before,
+                    "perturbasi_sha256": synth_sha_before,
+                    "config_sha256": config_sha_before,
+                    "before_equals_after": before_equals_after,
+                },
+            },
+            "sets": sets_summary,
+            "items": e2e_items + gold_ev_items,
+            "criteria": criteria,
+            "info": {
+                "findings_without_evidence": compute_findings_without_evidence(e2e_items),
+                "v_pair_unsupported": compute_v_pair_unsupported(e2e_items),
+                "cli_gate": compute_cli_gate(criteria, invalid_run=bool(invalid_reasons)),
+            },
+            "k1": k1_map,
+            "truncation": trunc_map,
+            "strata": compute_strata(e2e_items),
+            "stats": {
+                "judge_e2e": dict(judge_e2e.stats),
+                "judge_gold": dict(judge_gold.stats) if judge_gold is not None else {},
+                "translator": dict(translator.stats),
+            },
+            "unload": unload_info,
+            "load_summary": recorder.load_summary(),
+            "llm_calls": recorder.calls,
+            "llm_summary": recorder.summarize(),
+            "gateway": recorder.gateway_summary(),
+        }
+
+        if "gold-evidence" in modes_to_run and not e2e_aborted:
+            gold_synth_rows = [r for r in gold_valid_items if r["set"] == "V-synth"]
+            gold_synth_test = [
+                r for r in gold_synth_rows if r["id"] in test_ids
+            ] + gold_valid_extra_test
+            gold_stats = dict(judge_gold.stats) if judge_gold is not None else {}
+            payload["diagnostic_gold_evidence"] = {
+                "note": "diagnostik, tidak sebanding",
+                "status": gold_status,
+                "n_run": gold_n_run,
+                "n_excluded": gold_n_excluded,
+                "not_run_ids": gold_not_run_ids,
+                "warnings": list(diagnostic_warnings),
+                "J1p": eval_j1p(gold_valid_items, diagnostic=True),
+                "J2": eval_j2(gold_stats, diagnostic=True),
+                "J3s": eval_j3s(gold_synth_rows, diagnostic=True),
+                "J3s_test": eval_j3s(gold_synth_test, diagnostic=True),
+                "J4": eval_j4(gold_valid_items, diagnostic=True),
+                "J5": eval_j5(gold_valid_items, diagnostic=True),
+                "J6": eval_j6(gold_valid_items),
+                "info": {
+                    "findings_without_evidence": compute_findings_without_evidence(
+                        gold_valid_items
+                    ),
+                },
+            }
+
+        _write_json(out_path, payload)
+        _print_report(payload, out_path)
+        exit_code = 3 if invalid_reasons else 0
+        _write_progress(
+            {
+                "kind": "end",
+                "exit_code": exit_code,
+                "invalid": bool(invalid_reasons),
+                "aborted": aborted_info["reason"] if aborted_info else None,
+            }
+        )
+        return exit_code
+    finally:
+        progress_handle.close()
 
 
 def _build_empty_invalid_payload(
@@ -3106,6 +3590,8 @@ def _build_empty_invalid_payload(
     schedule_effective: str = "interleaved",
     phase_totals: dict[str, float | None] | None = None,
     unload_info: dict[str, Any] | None = None,
+    ram_guard_summary: dict[str, Any] | None = None,
+    progress_file: str | None = None,
 ) -> dict[str, Any]:
     j5_empty = eval_j5([])
     j5_empty.update(compute_j5_variants([], [], calls_recorded=calls_recorded))
@@ -3161,6 +3647,8 @@ def _build_empty_invalid_payload(
             "llm_timeout_is_default": llm_timeout_is_default,
             "llm_max_failures": llm_max_failures,
             "calls_recorded": calls_recorded,
+            "ram_guard": ram_guard_summary,
+            "progress_file": progress_file,
             "warnings": run_warnings,
             "criteria_revision": {
                 "id": CRITERIA_REVISION_ID,

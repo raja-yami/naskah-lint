@@ -1,4 +1,4 @@
-"""Tes scripts/eval_verdict.py (E1-E57; klien/transport palsu & berkas sintetis, tanpa jaringan)."""
+"""Tes scripts/eval_verdict.py (E1-E57, D1-D9; klien/transport palsu & berkas sintetis, tanpa jaringan)."""
 
 from __future__ import annotations
 
@@ -3982,6 +3982,542 @@ def test_e57_import_guard_paket_e_symbols_no_llm() -> None:
         "assert m.J5_ESTIMATE_CLAIMS == 20;"
         "assert callable(m.annotate_j5);"
         "assert callable(m.compute_cli_gate);"
+        "print('ok')"
+    )
+    res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+    assert res.returncode == 0, res.stdout + res.stderr
+
+
+# ---- D1: read_available_ram_mb (win32 & non-win32) --------------------------------------------
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+def test_d1_read_available_ram_mb_win32() -> None:
+    val = ev.read_available_ram_mb()
+    assert isinstance(val, int) and not isinstance(val, bool)
+    assert val > 0
+
+
+def test_d1_read_available_ram_mb_non_win32(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ev.sys, "platform", "linux")
+    assert ev.read_available_ram_mb() is None
+
+
+# ---- D2: RamGuard murni -----------------------------------------------------------------------
+def test_d2_ram_guard_unit() -> None:
+    # (a) stop=0, warn=0 -> tidak pernah memeriksa
+    probes_a = 0
+
+    def _probe_a() -> int:
+        nonlocal probes_a
+        probes_a += 1
+        return 100
+
+    g_off = ev.RamGuard(
+        stop_mb=0, warn_mb=0, probe=_probe_a, sleep=lambda _s: None, emit=lambda _m: None
+    )
+    assert g_off.enabled is False
+    g_off.check("judge")
+    assert probes_a == 0
+    assert g_off.summary()["enabled"] is False
+
+    # (b) 500 lalu 2000 (pulih) -> tidak trip
+    seq_b = iter([500, 2000])
+    sleeps_b: list[float] = []
+    emitted_b: list[str] = []
+    g_rec = ev.RamGuard(
+        stop_mb=768,
+        warn_mb=1024,
+        probe=lambda: next(seq_b),
+        sleep=sleeps_b.append,
+        emit=emitted_b.append,
+    )
+    g_rec.check("judge")
+    assert g_rec.tripped is False
+    assert g_rec.n_checks == 1
+    assert g_rec.n_warn == 1
+    assert g_rec.min_seen_mb == 500
+    assert sleeps_b == [ev.RAM_RECHECK_INTERVAL_S]
+    assert len(emitted_b) == 1
+    assert "[ram] peringatan:" in emitted_b[0]
+
+    # (c) 500, 500, 500 -> trip & RamLow, 3 pembacaan, 2 sleep
+    probe_calls_c = 0
+    sleeps_c: list[float] = []
+    emitted_c: list[str] = []
+
+    def _probe_c() -> int:
+        nonlocal probe_calls_c
+        probe_calls_c += 1
+        return 500
+
+    g_trip = ev.RamGuard(
+        stop_mb=768,
+        warn_mb=1024,
+        probe=_probe_c,
+        sleep=sleeps_c.append,
+        emit=emitted_c.append,
+    )
+    with pytest.raises(ev.RamLow):
+        g_trip.check("judge")
+    assert g_trip.tripped is True
+    assert probe_calls_c == 3
+    assert len(sleeps_c) == 2
+    assert g_trip.trip_info == {
+        "free_mb": 500,
+        "readings": [500, 500, 500],
+        "stop_mb": 768,
+        "role": "judge",
+    }
+    assert any("[ram] HENTI:" in m for m in emitted_c)
+
+    # (f) setelah tripped, check() langsung raise tanpa mengukur
+    with pytest.raises(ev.RamLow):
+        g_trip.check("translator")
+    assert probe_calls_c == 3
+    with pytest.raises(ev.RamLow):
+        g_trip.raise_if_tripped()
+
+    # (d) histeresis peringatan (n_warn naik sekali sampai free >= warn + 128)
+    seq_d = iter([900, 950, 1100, 900, 1152, 900])
+    emitted_d: list[str] = []
+    g_hyst = ev.RamGuard(
+        stop_mb=0,
+        warn_mb=1024,
+        probe=lambda: next(seq_d),
+        sleep=lambda _s: None,
+        emit=emitted_d.append,
+    )
+    for _ in range(5):
+        g_hyst.check("judge")
+    assert g_hyst.n_warn == 1
+    g_hyst.check("judge")
+    assert g_hyst.n_warn == 2
+
+    # (e) probe None -> available False, tidak raise, tidak memeriksa lagi
+    probe_calls_e = 0
+
+    def _probe_e() -> int | None:
+        nonlocal probe_calls_e
+        probe_calls_e += 1
+        return None
+
+    g_none = ev.RamGuard(stop_mb=768, warn_mb=1024, probe=_probe_e, sleep=lambda _s: None)
+    g_none.check("judge")
+    g_none.check("judge")
+    assert g_none.available is False
+    assert g_none.summary()["source"] is None
+    assert probe_calls_e == 1
+
+
+# ---- D3: Validasi CLI opsi RAM ----------------------------------------------------------------
+@pytest.mark.parametrize(
+    "extra_args",
+    [
+        ["--min-free-ram-mb", "-1"],
+        ["--min-free-ram-mb", "70000"],
+        ["--ram-warn-mb", "-1"],
+        ["--ram-warn-mb", "70000"],
+        ["--min-free-ram-mb", "1024", "--ram-warn-mb", "512"],
+    ],
+)
+def test_d3_cli_ram_validation_errors(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], extra_args: list[str]
+) -> None:
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+    code = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--judge-model",
+            "m",
+            "--check",
+            *extra_args,
+        ]
+    )
+    assert code == 2
+    assert "galat:" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "extra_args",
+    [
+        ["--min-free-ram-mb", "0", "--ram-warn-mb", "0"],
+        ["--min-free-ram-mb", "768", "--ram-warn-mb", "0"],
+        ["--min-free-ram-mb", "768", "--ram-warn-mb", "768"],
+    ],
+)
+def test_d3_cli_ram_validation_valid(tmp_path: Path, extra_args: list[str]) -> None:
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+    code = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--judge-model",
+            "m",
+            "--check",
+            *extra_args,
+        ]
+    )
+    assert code == 0
+
+
+# ---- Helper pembaca progress.jsonl ------------------------------------------------------------
+def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+
+
+# ---- D4: Abort ram_low pada empat fase --------------------------------------------------------
+@pytest.mark.parametrize(
+    ("mode", "schedule", "expected_phase", "trip_after_unload"),
+    [
+        ("both", "interleaved", "interleaved", False),
+        ("both", "two-stage", "phase1", False),
+        ("both", "two-stage", "phase2", True),
+        ("gold-evidence", "interleaved", "gold", False),
+    ],
+)
+def test_d4_main_ram_low_abort_all_four_phases(
+    tmp_path: Path,
+    mode: str,
+    schedule: str,
+    expected_phase: str,
+    trip_after_unload: bool,
+) -> None:
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+    out = tmp_path / f"d4_{mode}_{schedule}_{expected_phase}.json"
+    transport, requests_log = _make_ollama_mock_transport()
+
+    def _probe() -> int:
+        if trip_after_unload and not any(r["path"] == "/api/generate" for r in requests_log):
+            return 2000
+        return 500
+
+    code = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / f"ev_{expected_phase}"),
+            "--mode",
+            mode,
+            "--schedule",
+            schedule,
+            "--judge-model",
+            "granite4.2:3b",
+            "--translator-model",
+            "llama3.2:3b",
+            "--pairs",
+            "2",
+            "--out",
+            str(out),
+        ],
+        transport=transport,
+        ram_probe=_probe,
+        ram_sleep=lambda _s: None,
+    )
+    assert code == 3
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["invalid_run"] is True
+    assert "ram_low" in data["invalid_reasons"]
+    aborted = data["run"]["aborted"]
+    assert aborted is not None
+    assert aborted["reason"] == "ram_low"
+    assert aborted["phase"] == expected_phase
+    assert aborted["free_mb"] == 500
+    assert aborted["stop_mb"] == ev.DEFAULT_MIN_FREE_RAM_MB
+    assert data["run"]["ram_guard"]["tripped"] is True
+
+    if expected_phase == "phase1":
+        assert data["run"]["phase_totals"]["phase1_s"] is not None
+        assert data["run"]["phase_totals"]["unload_s"] is None
+        assert data["run"]["phase_totals"]["phase2_s"] is None
+        assert not any(r["path"] == "/api/generate" for r in requests_log)
+        assert not any(r["role_hint"] == "judge" for r in requests_log)
+    if expected_phase == "gold":
+        assert data["run"]["phase_totals"]["gold_s"] is not None
+
+    progress_path = out.with_name(out.stem + ".progress.jsonl")
+    assert progress_path.is_file()
+    assert data["run"]["progress_file"] == progress_path.name
+    events = _read_jsonl(progress_path)
+    assert len(events) >= 2
+    assert events[-2]["kind"] == "abort"
+    assert events[-2]["reason"] == "ram_low"
+    assert events[-2]["phase"] == expected_phase
+    assert events[-1]["kind"] == "end"
+    assert events[-1]["exit_code"] == 3
+    assert events[-1]["invalid"] is True
+    assert events[-1]["aborted"] == "ram_low"
+
+
+# ---- D5: Lonjakan sesaat (pulih) -> run selesai kode 0, n_warn >= 1 ---------------------------
+def test_d5_transient_ram_dip_completes(tmp_path: Path) -> None:
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+    out = tmp_path / "d5.json"
+    transport, _ = _make_ollama_mock_transport()
+    count = 0
+
+    def _probe() -> int:
+        nonlocal count
+        count += 1
+        return 500 if count == 1 else 2000
+
+    code = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev"),
+            "--mode",
+            "end-to-end",
+            "--schedule",
+            "two-stage",
+            "--judge-model",
+            "granite4.2:3b",
+            "--translator-model",
+            "llama3.2:3b",
+            "--pairs",
+            "2",
+            "--out",
+            str(out),
+        ],
+        transport=transport,
+        ram_probe=_probe,
+        ram_sleep=lambda _s: None,
+    )
+    assert code == 0
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["invalid_run"] is False
+    rg = data["run"]["ram_guard"]
+    assert rg["n_warn"] >= 1
+    assert rg["tripped"] is False
+    assert rg["min_seen_mb"] == 500
+
+
+# ---- D6: probe None -> kode 0, ram_guard_unavailable di run.warnings --------------------------
+def test_d6_ram_probe_none_warning(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+    out = tmp_path / "d6.json"
+    transport, _ = _make_ollama_mock_transport()
+    code = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev"),
+            "--mode",
+            "end-to-end",
+            "--judge-model",
+            "granite4.2:3b",
+            "--translator-model",
+            "llama3.2:3b",
+            "--pairs",
+            "2",
+            "--out",
+            str(out),
+        ],
+        transport=transport,
+        ram_probe=lambda: None,
+    )
+    assert code == 0
+    stdout = capsys.readouterr().out
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["run"]["warnings"].count("ram_guard_unavailable") == 1
+    assert data["run"]["ram_guard"]["available"] is False
+    assert data["run"]["ram_guard"]["source"] is None
+    assert "ram_guard:" in stdout
+    assert "ram_guard_unavailable" in stdout
+
+
+# ---- D7: Progres stderr, progress.jsonl, dan privasi (pola E47) -------------------------------
+def test_d7_progress_stderr_jsonl_and_privacy(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    s_claim = "SENTINEL_D7_CLAIM_111"
+    s_note = "SENTINEL_D7_NOTE_222"
+    s_think = "SENTINEL_D7_THINK_333"
+    base, gold_path, _, cfg_path = _make_gold_env(
+        tmp_path, claim_sentinel=s_claim, note_sentinel=s_note
+    )
+    out = tmp_path / "d7.json"
+    transport, _ = _make_ollama_mock_transport(
+        judge_thinking_calls={1},
+        judge_thinking_text=s_think,
+    )
+    code = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev"),
+            "--mode",
+            "end-to-end",
+            "--schedule",
+            "two-stage",
+            "--judge-model",
+            "granite4.2:3b",
+            "--translator-model",
+            "llama3.2:3b",
+            "--pairs",
+            "2",
+            "--out",
+            str(out),
+        ],
+        transport=transport,
+        ram_probe=lambda: 1893,
+    )
+    assert code == 0
+    captured = capsys.readouterr()
+    raw_json = out.read_text(encoding="utf-8")
+    data = json.loads(raw_json)
+    progress_path = out.with_name(out.stem + ".progress.jsonl")
+    assert progress_path.is_file()
+    raw_progress = progress_path.read_text(encoding="utf-8")
+    assert data["run"]["progress_file"] == progress_path.name
+
+    events = _read_jsonl(progress_path)
+    pair_events = [e for e in events if e["kind"] == "pair"]
+    assert len(pair_events) == len(data["items"])
+    for pe in pair_events:
+        for key in (
+            "seq",
+            "mode",
+            "set",
+            "id",
+            "phase",
+            "verdict",
+            "issue_type",
+            "degraded_reason",
+            "n_votes",
+            "duration_s",
+            "free_mb",
+        ):
+            assert key in pe
+    phase_names = [e["name"] for e in events if e["kind"] == "phase"]
+    assert "phase1_done" in phase_names
+    assert "phase2_done" in phase_names
+    assert events[-1] == {"kind": "end", "exit_code": 0, "invalid": False, "aborted": None}
+
+    n_items = len(data["items"])
+    assert f"[phase1 1/{n_items}]" in captured.err
+    assert f"[phase2 1/{n_items}]" in captured.err
+    assert f"[phase2 {n_items}/{n_items}]" in captured.err
+    assert "free=1893MB" in captured.err
+
+    for sentinel in (s_claim, s_note, s_think, "SENTINEL_REASON_XYZ", QUOTE_ID):
+        assert sentinel not in raw_json
+        assert sentinel not in raw_progress
+        assert sentinel not in captured.out
+        assert sentinel not in captured.err
+
+
+# ---- D8: Perilaku bawaan & kompatibilitas skema v2 --------------------------------------------
+def test_d8_default_behavior_and_schema_compat(tmp_path: Path) -> None:
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+    out = tmp_path / "d8.json"
+    transport, _ = _make_ollama_mock_transport()
+    code = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev"),
+            "--mode",
+            "end-to-end",
+            "--judge-model",
+            "granite4.2:3b",
+            "--translator-model",
+            "llama3.2:3b",
+            "--pairs",
+            "2",
+            "--out",
+            str(out),
+        ],
+        transport=transport,
+        ram_probe=lambda: None,
+    )
+    assert code == 0
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["schema_version"] == 2
+    assert set(data["criteria"].keys()) == {
+        "J1p",
+        "J2",
+        "J3s",
+        "J3s_test",
+        "J4",
+        "J5",
+        "J7",
+        "J1r",
+        "J3r",
+        "J3p",
+        "J6",
+    }
+    expected_item_keys = {
+        "id",
+        "set",
+        "mode",
+        "label",
+        "verdict",
+        "issue_type",
+        "degraded_reason",
+        "n_chunks",
+        "non_independent",
+        "truncated_chunks",
+        "votes",
+        "duration_s",
+        "correct",
+    }
+    for item in data["items"]:
+        assert expected_item_keys.issubset(set(item.keys()))
+
+
+# ---- D9: Import guard subprocess untuk simbol Paket D -----------------------------------------
+def test_d9_import_guard_paket_d_symbols_no_llm() -> None:
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+    code = (
+        "import importlib.util, sys;"
+        f"s = importlib.util.spec_from_file_location('ev_paket_d', {str(SCRIPT_EV)!r});"
+        "m = importlib.util.module_from_spec(s); sys.modules['ev_paket_d'] = m;"
+        "s.loader.exec_module(m);"
+        "llm_mods = [n for n in sys.modules if n.startswith('naskah_lint.llm')];"
+        "assert not llm_mods, llm_mods;"
+        "assert issubclass(m.RamLow, RuntimeError);"
+        "assert callable(m.read_available_ram_mb);"
+        "assert m.DEFAULT_MIN_FREE_RAM_MB == 768;"
+        "assert m.DEFAULT_RAM_WARN_MB == 1024;"
+        "assert m.RAM_RECHECKS == 3;"
+        "assert m.RAM_RECHECK_INTERVAL_S == 5.0;"
+        "assert m.RAM_REARM_MARGIN_MB == 128;"
+        "assert m.MAX_RAM_MB == 65536;"
+        "g = m.RamGuard(0, 0);"
+        "assert g.enabled is False;"
         "print('ok')"
     )
     res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
