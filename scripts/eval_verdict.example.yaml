@@ -1,0 +1,35 @@
+# CONTOH SINTETIS untuk scripts/eval_verdict.py.
+# Salin ke drafts/eval_verdict.yaml (di-.gitignore) dan sesuaikan dengan data lokal Anda.
+# Jangan pernah meng-commit berkas config yang menunjuk ke naskah atau PDF pribadi.
+
+version: 1
+
+# Pemetaan id gold -> label yang diharapkan (wajib mencakup semua id di eval_gold.yaml).
+# Label valid: supported | partially_supported | unsupported | contradicted | insufficient_evidence
+proxy_labels:
+  g001: supported
+  g002: supported
+  g003: partially_supported
+
+# Berkas perturbasi sintetis (relatif terhadap --base-dir atau absolut).
+# Kolom `note` di berkas perturbasi selalu dibuang dan tidak pernah masuk keluaran.
+synth_file: drafts/Perturbasi.yaml
+
+# Himpunan V-real (opsional; kosongkan atau hapus blok ini untuk melewati V-real).
+real:
+  manuscript: drafts/contoh/naskah.pdf
+  refs_dir: drafts/contoh/refs
+  items:
+    # Dua pasangan pada kalimat yang sama dibedakan lewat key_ordinal (1, 2, ...).
+    - id: "S2-1"
+      paragraph_index: 10
+      char_start: 0
+      fingerprint: "0123abcd"
+      key_ordinal: 1
+      label: supported
+    - id: "S2-2"
+      paragraph_index: 10
+      char_start: 0
+      fingerprint: "0123abcd"
+      key_ordinal: 2
+      label: contradicted
