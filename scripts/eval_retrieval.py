@@ -1,7 +1,9 @@
 """Harness evaluasi recall@k untuk ``LexicalRetriever`` pada "gold" buatan pengguna.
 
 Mengukur kualitas retrieval saja (tanpa LLM, tanpa jaringan, tanpa telemetri), bukan kebenaran
-vonis. Skrip ini belum terhubung ke CLI/pipeline. Gold ditulis manusia dan bersifat privat: PDF
+vonis. Skrip ini belum terhubung ke CLI/pipeline. ``run_config`` menerima hook opsional
+``translator`` dan ``label`` untuk skrip evaluasi eksternal sementara modul ini sendiri tetap bebas
+LLM. Gold ditulis manusia dan bersifat privat: PDF
 dan gold nyata jangan di-commit (``drafts/`` dan ``*.pdf`` sudah di-.gitignore).
 
 Contoh::
@@ -500,7 +502,7 @@ def detect_doc_languages(index: RefsIndex, doc_ids: Sequence[int]) -> dict[int, 
 
 def evaluate_item(
     retriever: LexicalRetriever,
-    translator: RecordedTranslator | None,
+    translator: Any,
     item: GoldItem,
     doc_id: int | None,
     check: dict[str, Any],
@@ -563,12 +565,13 @@ def evaluate_item(
         signals=(),
         lang=claim_lang_hint,
     )
-    if translator is not None:
+    has_active = translator is not None and hasattr(translator, "active")
+    if has_active:
         translator.active = item.id
     try:
         outcome = retriever.retrieve(claim, [doc_id], top_k=TOP_K)
     finally:
-        if translator is not None:
+        if has_active:
             translator.active = None
     evidence = [e for e in outcome.evidence if e.doc_id == doc_id]
     result["status"] = outcome.status
@@ -678,20 +681,31 @@ def run_config(
     use_anchor: bool,
     translations: dict[str, str] | None,
     doc_langs: dict[int, str] | None = None,
+    translator: Any = None,
+    label: str | None = None,
 ) -> dict[str, Any]:
     """Jalankan satu konfigurasi retriever pada seluruh butir gold."""
+    if (translator is None) != (label is None):
+        raise ValueError("translator dan label harus diberikan bersamaan")
+    if label is not None and not label.strip():
+        raise ValueError("label tidak boleh kosong")
     if doc_langs is None:
         doc_langs = detect_doc_languages(
             index, [doc_id for doc_id in doc_ids.values() if doc_id is not None]
         )
-    translator = RecordedTranslator(translations) if translations is not None else None
+    if translator is not None:
+        active_translator: Any = translator
+        translation_label = label
+    else:
+        active_translator = RecordedTranslator(translations) if translations is not None else None
+        translation_label = "recorded" if translations is not None else "none"
     retriever = LexicalRetriever(
-        index, translator=translator, back_matter_penalty=penalty, use_anchor=use_anchor
+        index, translator=active_translator, back_matter_penalty=penalty, use_anchor=use_anchor
     )
     items = [
         evaluate_item(
             retriever,
-            translator,
+            active_translator,
             item,
             doc_ids[item.id],
             checks[item.id],
@@ -705,7 +719,7 @@ def run_config(
     return {
         "penalty": penalty,
         "use_anchor": use_anchor,
-        "translation": "recorded" if translations is not None else "none",
+        "translation": translation_label,
         "is_default": penalty == DEFAULT_PENALTY and use_anchor,
         "metrics": group_metrics(items),
         "items": items,

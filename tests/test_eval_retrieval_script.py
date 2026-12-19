@@ -932,3 +932,154 @@ def test_eval_bilingual_front_detects_body_lang_and_anchor_report_doc_lang(
     by_name = {name.split("-", 1)[1]: entry for name, entry in report.items()}
     assert by_name["biling_id.pdf"]["doc_lang"] == "id"
     assert by_name["biling_en.pdf"]["doc_lang"] == "en"
+
+
+# ---- 18. hook translator & label generik (E2) --------------------------------------------------
+def test_e2_run_config_translator_hook_and_active_attribute(tmp_path: Path, env: Path) -> None:
+    from naskah_lint.storage.refs_index import RefsIndex
+    from naskah_lint.storage.refs_indexer import RefsIndexer
+
+    gold_path = write_gold(
+        tmp_path / "g.yaml",
+        [
+            item(
+                id="plain",
+                pair="id-en",
+                claim=CLAIM_ID_LONG,
+                pdf="en/b.pdf",
+                gold_anchor=ANCHOR_EN,
+            ),
+            item(id="same", pair="id-id", claim=CLAIM_ID, pdf="id/a.pdf", gold_anchor=ANCHOR_ID),
+        ],
+    )
+    gold = er.load_gold(gold_path, env)
+    eval_dir = tmp_path / "ev_hook"
+    names = er.stage_pdfs(gold, env, eval_dir)
+    index = RefsIndex(eval_dir / "refs_eval.sqlite")
+    RefsIndexer(index).sync(eval_dir / "stage")
+    doc_ids: dict[str, int | None] = {}
+    checks: dict[str, dict[str, Any]] = {}
+    for it in gold.items:
+        doc = index.get_doc_by_path(names[it.id])
+        doc_id = doc.doc_id if doc is not None and doc.status == "ok" else None
+        doc_ids[it.id] = doc_id
+        doc_data = (
+            er._DocData(index.chunks_for_doc(doc_id), doc.page_count)
+            if doc_id is not None and doc is not None
+            else None
+        )
+        checks[it.id] = er.check_gold_item(it, doc_data)
+    anchors: dict[int, int | None] = {
+        doc_id: None for doc_id in doc_ids.values() if doc_id is not None
+    }
+
+    class PlainTranslator:
+        """Penerjemah generik tanpa atribut ``active``."""
+
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def translate(self, text: str, target_lang: str) -> str | None:
+            self.calls.append(target_lang)
+            return "anaerobic fermentation yeast biomass bioethanol"
+
+    plain_tr = PlainTranslator()
+    cfg_plain = er.run_config(
+        index,
+        gold,
+        doc_ids,
+        checks,
+        anchors,
+        penalty=er.DEFAULT_PENALTY,
+        use_anchor=True,
+        translations=None,
+        translator=plain_tr,
+        label="custom",
+    )
+    assert cfg_plain["translation"] == "custom"
+    assert plain_tr.calls == ["en"]
+    plain_row = next(r for r in cfg_plain["items"] if r["id"] == "plain")
+    assert plain_row["rank_strict"] == 1
+
+    class ActiveTranslator:
+        """Penerjemah generik dengan atribut ``active``."""
+
+        def __init__(self) -> None:
+            self.active: str | None = None
+            self.seen_active: list[str | None] = []
+
+        def translate(self, text: str, target_lang: str) -> str | None:
+            self.seen_active.append(self.active)
+            return "anaerobic fermentation yeast biomass bioethanol"
+
+    active_tr = ActiveTranslator()
+    cfg_active = er.run_config(
+        index,
+        gold,
+        doc_ids,
+        checks,
+        anchors,
+        penalty=er.DEFAULT_PENALTY,
+        use_anchor=True,
+        translations=None,
+        translator=active_tr,
+        label="active_custom",
+    )
+    assert cfg_active["translation"] == "active_custom"
+    assert active_tr.seen_active == ["plain"]
+    assert active_tr.active is None
+
+    # Validasi pasangan translator/label.
+    with pytest.raises(ValueError, match="bersamaan"):
+        er.run_config(
+            index,
+            gold,
+            doc_ids,
+            checks,
+            anchors,
+            penalty=er.DEFAULT_PENALTY,
+            use_anchor=True,
+            translations=None,
+            translator=plain_tr,
+        )
+    with pytest.raises(ValueError, match="bersamaan"):
+        er.run_config(
+            index,
+            gold,
+            doc_ids,
+            checks,
+            anchors,
+            penalty=er.DEFAULT_PENALTY,
+            use_anchor=True,
+            translations=None,
+            label="custom",
+        )
+    with pytest.raises(ValueError, match="kosong"):
+        er.run_config(
+            index,
+            gold,
+            doc_ids,
+            checks,
+            anchors,
+            penalty=er.DEFAULT_PENALTY,
+            use_anchor=True,
+            translations=None,
+            translator=plain_tr,
+            label="   ",
+        )
+
+    # Tanpa translator/label, hasil identik dengan perilaku sebelumnya.
+    cfg_none = er.run_config(
+        index,
+        gold,
+        doc_ids,
+        checks,
+        anchors,
+        penalty=er.DEFAULT_PENALTY,
+        use_anchor=True,
+        translations=None,
+    )
+    assert cfg_none["translation"] == "none"
+    assert next(r for r in cfg_none["items"] if r["id"] == "plain")["reason"] == (
+        "cross_lingual_no_query"
+    )
