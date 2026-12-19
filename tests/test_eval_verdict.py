@@ -1,4 +1,4 @@
-"""Tes scripts/eval_verdict.py (E1-E34; klien/transport palsu & berkas sintetis, tanpa jaringan)."""
+"""Tes scripts/eval_verdict.py (E1-E48; klien/transport palsu & berkas sintetis, tanpa jaringan)."""
 
 from __future__ import annotations
 
@@ -2227,6 +2227,1402 @@ def test_e34_import_guard_and_lazy_gateway_subclass() -> None:
         "assert not llm_mods, llm_mods;"
         "assert not has_cls;"
         "assert cache_size == 0, cache_size;"
+        "print('ok')"
+    )
+    res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+    assert res.returncode == 0, res.stdout + res.stderr
+
+
+# ---- Helper MockTransport Ollama untuk E35-E48 ------------------------------------------------
+def _make_ollama_mock_transport(
+    *,
+    models: tuple[str, ...] = ("granite4.2:3b", "llama3.2:3b"),
+    judge_thinking_calls: set[int] | None = None,
+    judge_thinking_text: str = "SENTINEL_THINK_SECRET_9911",
+    load_duration_ns: int | None = 500_000_000,
+    unload_mode: str = "ok",
+    unload_error_body: str = "SENTINEL_UNLOAD_ERR_4455",
+    judge_verdict: str = "insufficient_evidence",
+) -> tuple[httpx.MockTransport, list[dict[str, Any]]]:
+    """Bangun ``httpx.MockTransport`` Ollama yang mencatat urutan dan body tiap permintaan."""
+    requests_log: list[dict[str, Any]] = []
+    judge_call_idx = 0
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal judge_call_idx
+        path = request.url.path
+        body: dict[str, Any] | None = None
+        if request.content:
+            body = json.loads(request.content.decode("utf-8"))
+        role_hint = ""
+        if path == "/api/chat" and isinstance(body, dict):
+            msgs = body.get("messages") or []
+            sys_txt = msgs[0].get("content", "") if msgs and isinstance(msgs[0], dict) else ""
+            role_hint = "translator" if "search query" in sys_txt else "judge"
+        requests_log.append(
+            {
+                "method": request.method,
+                "path": path,
+                "body": json.loads(json.dumps(body)) if body is not None else None,
+                "role_hint": role_hint,
+            }
+        )
+
+        if path == "/api/tags":
+            return httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {"name": m, "digest": f"abc{idx:012d}"} for idx, m in enumerate(models)
+                    ]
+                },
+            )
+
+        if path == "/api/generate":
+            if unload_mode == "http500":
+                return httpx.Response(500, json={"error": unload_error_body})
+            if unload_mode == "timeout":
+                raise httpx.ReadTimeout("unload timed out", request=request)
+            if unload_mode == "connect_error":
+                raise httpx.ConnectError("unload refused", request=request)
+            return httpx.Response(200, json={"done": True, "done_reason": "unload"})
+
+        if path == "/api/chat":
+            if role_hint == "translator":
+                msgs = (body or {}).get("messages") or []
+                sys_txt = msgs[0].get("content", "") if msgs and isinstance(msgs[0], dict) else ""
+                if "in English" in sys_txt:
+                    content = json.dumps(
+                        {"query": "anaerobic fermentation yeast biomass bioethanol efficiency"}
+                    )
+                else:
+                    content = json.dumps(
+                        {"query": "fermentasi anaerobik ragi biomassa bioetanol efisiensi"}
+                    )
+                resp: dict[str, Any] = {
+                    "message": {"content": content},
+                    "prompt_eval_count": 50,
+                    "eval_count": 12,
+                    "done_reason": "stop",
+                }
+                if load_duration_ns is not None:
+                    resp["load_duration"] = load_duration_ns
+                return httpx.Response(200, json=resp)
+
+            judge_call_idx += 1
+            include_think = judge_call_idx in (judge_thinking_calls or set())
+            msg_obj: dict[str, Any] = {
+                "content": json.dumps(
+                    {
+                        "verdict": judge_verdict,
+                        "evidence_id": "none",
+                        "evidence_quote": "",
+                        "issue_type": "none",
+                        "reason": "SENTINEL_REASON_XYZ",
+                    }
+                )
+            }
+            if include_think:
+                msg_obj["thinking"] = judge_thinking_text
+            resp = {
+                "message": msg_obj,
+                "prompt_eval_count": 120,
+                "eval_count": 25,
+                "done_reason": "stop",
+            }
+            if load_duration_ns is not None:
+                resp["load_duration"] = load_duration_ns
+            return httpx.Response(200, json=resp)
+
+        return httpx.Response(404, json={"error": "not found"})
+
+    return httpx.MockTransport(_handler), requests_log
+
+
+# ---- E35 (C1): Penyuntikan think:false pada RecordingGateway ----------------------------------
+def test_e35_c1_think_injection_rules() -> None:
+    gw_cls = ev._make_recording_gateway_class()
+    sent: list[tuple[str, str, dict[str, Any]]] = []
+
+    def _make_gw(role: str, judge_think: str, rec: ev.CallRecorder) -> Any:
+        def _handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content.decode("utf-8"))
+            sent.append((role, request.url.path, body))
+            return httpx.Response(200, json={"message": {"content": "{}"}})
+
+        return gw_cls(
+            "http://127.0.0.1:11434",
+            allow_remote=False,
+            role=role,
+            recorder=rec,
+            judge_think=judge_think,
+            transport=httpx.MockTransport(_handler),
+        )
+
+    rec = ev.CallRecorder()
+    # judge & judge_gold dengan judge_think="off" -> disuntik; dict asli tidak dimutasi
+    for role in ("judge", "judge_gold"):
+        gw = _make_gw(role, "off", rec)
+        original: dict[str, Any] = {"model": "granite4.2:3b", "messages": []}
+        gw.post_json("/api/chat", original)
+        assert "think" not in original
+        assert sent[-1][2]["think"] is False
+        assert rec.calls[-1]["think_injected"] is True
+
+    # Payload yang sudah memuat "think" tidak ditimpa
+    gw_judge = _make_gw("judge", "off", rec)
+    preset: dict[str, Any] = {"model": "granite4.2:3b", "messages": [], "think": True}
+    gw_judge.post_json("/api/chat", preset)
+    assert sent[-1][2]["think"] is True
+    assert rec.calls[-1]["think_injected"] is False
+
+    # Peran translator tidak pernah disuntik
+    gw_trans = _make_gw("translator", "off", rec)
+    trans_payload: dict[str, Any] = {"model": "llama3.2:3b", "messages": []}
+    gw_trans.post_json("/api/chat", trans_payload)
+    assert "think" not in sent[-1][2]
+    assert rec.calls[-1]["think_injected"] is False
+
+    # judge_think="default" tidak menyuntik
+    gw_def = _make_gw("judge", "default", rec)
+    def_payload: dict[str, Any] = {"model": "granite4.2:3b", "messages": []}
+    gw_def.post_json("/api/chat", def_payload)
+    assert "think" not in sent[-1][2]
+    assert rec.calls[-1]["think_injected"] is False
+
+
+# ---- E36 (C2): has_thinking dan tidak ada kebocoran teks pikiran ------------------------------
+def test_e36_c2_has_thinking_and_no_thought_leak(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gw_cls = ev._make_recording_gateway_class()
+    sentinel = "SENTINEL_THOUGHT_SECRET_7788"
+    responses: list[Any] = [
+        {"message": {"content": "{}", "thinking": f"analisis {sentinel}"}},
+        {"message": {"content": "{}", "thinking": "   "}},
+        {"message": {"content": "{}"}},
+        {"other": 1},
+        httpx.Response(500, json={"error": sentinel}),
+    ]
+    idx = 0
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal idx
+        item = responses[idx]
+        idx += 1
+        if isinstance(item, httpx.Response):
+            return item
+        return httpx.Response(200, json=item)
+
+    rec = ev.CallRecorder()
+    gw = gw_cls(
+        "http://127.0.0.1:11434",
+        allow_remote=False,
+        role="judge",
+        recorder=rec,
+        judge_think="default",
+        transport=httpx.MockTransport(_handler),
+    )
+    for i in range(len(responses)):
+        if i == 4:
+            with pytest.raises(LlmError):
+                gw.post_json("/api/chat", {"messages": []})
+        else:
+            gw.post_json("/api/chat", {"messages": []})
+
+    assert [c["has_thinking"] for c in rec.calls] == [True, False, False, None, None]
+    assert sentinel not in json.dumps(rec.calls)
+
+    # Uji end-to-end dengan judge_think="default" dan sentinel di message.thinking
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+    out = tmp_path / "c2.json"
+    transport, _ = _make_ollama_mock_transport(
+        judge_thinking_calls={1, 2},
+        judge_thinking_text=sentinel,
+    )
+    code = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev"),
+            "--mode",
+            "end-to-end",
+            "--judge-model",
+            "granite4.2:3b",
+            "--translator-model",
+            "llama3.2:3b",
+            "--pairs",
+            "2",
+            "--out",
+            str(out),
+        ],
+        transport=transport,
+    )
+    assert code == 0
+    captured = capsys.readouterr()
+    raw_json = out.read_text(encoding="utf-8")
+    assert sentinel not in raw_json
+    assert sentinel not in captured.out
+    assert sentinel not in captured.err
+
+
+# ---- E37 (C3): Pengaman awal N=3 untuk think:false --------------------------------------------
+def test_e37_c3_think_probe_guard(tmp_path: Path) -> None:
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+
+    # (a) Panggilan 1..3 bersih, ke-4 & ke-5 bocor -> run tetap selesai, warning sekali
+    out_late = tmp_path / "c3_late.json"
+    t_late, _ = _make_ollama_mock_transport(judge_thinking_calls={4, 5})
+    code_late = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev_late"),
+            "--mode",
+            "end-to-end",
+            "--schedule",
+            "two-stage",
+            "--judge-think",
+            "off",
+            "--judge-model",
+            "granite4.2:3b",
+            "--translator-model",
+            "llama3.2:3b",
+            "--pairs",
+            "2",
+            "--out",
+            str(out_late),
+        ],
+        transport=t_late,
+    )
+    assert code_late == 0
+    d_late = json.loads(out_late.read_text(encoding="utf-8"))
+    assert d_late["invalid_run"] is False
+    assert d_late["run"]["warnings"].count("judge_think_leak_after_probe") == 1
+    assert d_late["run"]["aborted"] is None
+
+    # (b) Panggilan ke-2 bocor pada two-stage + both -> berhenti, exit 3, gold tidak jalan
+    out_abort = tmp_path / "c3_abort.json"
+    t_abort, log_abort = _make_ollama_mock_transport(judge_thinking_calls={2})
+    hash_called = False
+
+    def _hash_hook() -> None:
+        nonlocal hash_called
+        hash_called = True
+
+    code_abort = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev_abort"),
+            "--mode",
+            "both",
+            "--schedule",
+            "two-stage",
+            "--judge-think",
+            "off",
+            "--judge-model",
+            "granite4.2:3b",
+            "--translator-model",
+            "llama3.2:3b",
+            "--pairs",
+            "2",
+            "--out",
+            str(out_abort),
+        ],
+        transport=t_abort,
+        hash_hook=_hash_hook,
+    )
+    assert code_abort == 3
+    assert hash_called is True
+    d_abort = json.loads(out_abort.read_text(encoding="utf-8"))
+    assert d_abort["invalid_run"] is True
+    assert "judge_think_not_honored" in d_abort["invalid_reasons"]
+    assert d_abort["run"]["aborted"] == {
+        "reason": "judge_think_not_honored",
+        "phase": "phase2",
+        "n_judged": 1,
+    }
+    assert "diagnostic_gold_evidence" not in d_abort
+    assert len(d_abort["items"]) == 1
+    judge_reqs = [r for r in log_abort if r["role_hint"] == "judge"]
+    assert len(judge_reqs) == 2
+
+    # (b2) Sama pada jalur interleaved -> aborted.phase == "interleaved"
+    out_il = tmp_path / "c3_il.json"
+    t_il, _ = _make_ollama_mock_transport(judge_thinking_calls={2})
+    code_il = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev_il"),
+            "--mode",
+            "both",
+            "--schedule",
+            "interleaved",
+            "--judge-think",
+            "off",
+            "--judge-model",
+            "granite4.2:3b",
+            "--translator-model",
+            "llama3.2:3b",
+            "--pairs",
+            "2",
+            "--out",
+            str(out_il),
+        ],
+        transport=t_il,
+    )
+    assert code_il == 3
+    d_il = json.loads(out_il.read_text(encoding="utf-8"))
+    assert d_il["run"]["aborted"]["phase"] == "interleaved"
+    assert "diagnostic_gold_evidence" not in d_il
+
+    # (c) judge_think="default" dengan thinking pada panggilan ke-1 -> tidak ada pengaman
+    out_def = tmp_path / "c3_def.json"
+    t_def, _ = _make_ollama_mock_transport(judge_thinking_calls={1})
+    code_def = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev_def"),
+            "--mode",
+            "end-to-end",
+            "--judge-think",
+            "default",
+            "--judge-model",
+            "granite4.2:3b",
+            "--translator-model",
+            "llama3.2:3b",
+            "--pairs",
+            "2",
+            "--out",
+            str(out_def),
+        ],
+        transport=t_def,
+    )
+    assert code_def == 0
+
+    # (d) judge_gold bocor pada panggilan awal -> hanya diagnostic_warnings, aborted, exit 0
+    out_gold = tmp_path / "c3_gold.json"
+    gw_cls = ev._make_recording_gateway_class()
+    gold_hits = 0
+
+    def _gold_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal gold_hits
+        if request.url.path == "/api/tags":
+            return httpx.Response(
+                200,
+                json={"models": [{"name": "granite4.2:3b", "digest": "abc000000000001"}]},
+            )
+        gold_hits += 1
+        msg: dict[str, Any] = {
+            "content": json.dumps(
+                {
+                    "verdict": "insufficient_evidence",
+                    "evidence_id": "none",
+                    "evidence_quote": "",
+                    "issue_type": "none",
+                    "reason": "ok",
+                }
+            )
+        }
+        if gold_hits == 1:
+            msg["thinking"] = "SECRET_GOLD_THINK"
+        return httpx.Response(200, json={"message": msg, "done_reason": "stop"})
+
+    from naskah_lint.llm.ollama import OllamaClient
+
+    rec_g = ev.CallRecorder()
+    gw_g = gw_cls(
+        "http://127.0.0.1:11434",
+        allow_remote=False,
+        role="judge_gold",
+        recorder=rec_g,
+        judge_think="off",
+        transport=httpx.MockTransport(_gold_handler),
+    )
+    gold_client_obj = OllamaClient(gw_g, "granite4.2:3b", seed=7)
+    code_gold = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev_gold"),
+            "--mode",
+            "both",
+            "--judge-think",
+            "off",
+            "--judge-model",
+            "granite4.2:3b",
+            "--translator-model",
+            "llama3.2:3b",
+            "--pairs",
+            "2",
+            "--out",
+            str(out_gold),
+        ],
+        client_factory=lambda **kw: (
+            gold_client_obj if kw["role"] == "judge_gold" else FakeClientNoTemp(seed=kw["seed"])
+        ),
+    )
+    assert code_gold == 0
+    d_gold = json.loads(out_gold.read_text(encoding="utf-8"))
+    assert d_gold["invalid_run"] is False
+    assert "judge_think_not_honored" in d_gold["diagnostic_warnings"]
+    assert d_gold["diagnostic_gold_evidence"]["status"] == "aborted"
+    assert d_gold["diagnostic_gold_evidence"]["not_run_ids"]
+    assert "SECRET_GOLD_THINK" not in out_gold.read_text(encoding="utf-8")
+
+
+# ---- E38 (C4): Bendera run.think_injected -----------------------------------------------------
+def test_e38_c4_run_think_injected_flag(tmp_path: Path) -> None:
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+
+    # True saat --judge-think off dengan MockTransport
+    out_on = tmp_path / "c4_on.json"
+    t_on, _ = _make_ollama_mock_transport()
+    assert (
+        ev.main(
+            [
+                "--gold",
+                str(gold_path),
+                "--config",
+                str(cfg_path),
+                "--base-dir",
+                str(base),
+                "--eval-dir",
+                str(tmp_path / "ev_on"),
+                "--mode",
+                "end-to-end",
+                "--judge-think",
+                "off",
+                "--judge-model",
+                "granite4.2:3b",
+                "--translator-model",
+                "llama3.2:3b",
+                "--pairs",
+                "2",
+                "--out",
+                str(out_on),
+            ],
+            transport=t_on,
+        )
+        == 0
+    )
+    assert json.loads(out_on.read_text(encoding="utf-8"))["run"]["think_injected"] is True
+
+    # False saat --judge-think default
+    out_def = tmp_path / "c4_def.json"
+    t_def, _ = _make_ollama_mock_transport()
+    assert (
+        ev.main(
+            [
+                "--gold",
+                str(gold_path),
+                "--config",
+                str(cfg_path),
+                "--base-dir",
+                str(base),
+                "--eval-dir",
+                str(tmp_path / "ev_def"),
+                "--mode",
+                "end-to-end",
+                "--judge-think",
+                "default",
+                "--judge-model",
+                "granite4.2:3b",
+                "--translator-model",
+                "llama3.2:3b",
+                "--pairs",
+                "2",
+                "--out",
+                str(out_def),
+            ],
+            transport=t_def,
+        )
+        == 0
+    )
+    assert json.loads(out_def.read_text(encoding="utf-8"))["run"]["think_injected"] is False
+
+    # False saat client_factory suntikan tanpa gateway perekam meski --judge-think off
+    out_fake = tmp_path / "c4_fake.json"
+    assert (
+        ev.main(
+            [
+                "--gold",
+                str(gold_path),
+                "--config",
+                str(cfg_path),
+                "--base-dir",
+                str(base),
+                "--eval-dir",
+                str(tmp_path / "ev_fake"),
+                "--mode",
+                "end-to-end",
+                "--judge-think",
+                "off",
+                "--judge-model",
+                "granite4.2:3b",
+                "--translator-model",
+                "llama3.2:3b",
+                "--pairs",
+                "2",
+                "--out",
+                str(out_fake),
+            ],
+            client_factory=lambda **kw: FakeClientNoTemp(seed=kw["seed"]),
+        )
+        == 0
+    )
+    assert json.loads(out_fake.read_text(encoding="utf-8"))["run"]["think_injected"] is False
+
+
+# ---- E39 (C5): Urutan ketat dua tahap dan kesamaan urutan pasangan ----------------------------
+def test_e39_c5_two_stage_order_and_unload_body(tmp_path: Path) -> None:
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+
+    out_il = tmp_path / "c5_il.json"
+    t_il, _ = _make_ollama_mock_transport()
+    assert (
+        ev.main(
+            [
+                "--gold",
+                str(gold_path),
+                "--config",
+                str(cfg_path),
+                "--base-dir",
+                str(base),
+                "--eval-dir",
+                str(tmp_path / "ev_il"),
+                "--mode",
+                "end-to-end",
+                "--schedule",
+                "interleaved",
+                "--judge-model",
+                "granite4.2:3b",
+                "--translator-model",
+                "llama3.2:3b",
+                "--pairs",
+                "2",
+                "--out",
+                str(out_il),
+            ],
+            transport=t_il,
+        )
+        == 0
+    )
+
+    out_ts = tmp_path / "c5_ts.json"
+    t_ts, log_ts = _make_ollama_mock_transport()
+    assert (
+        ev.main(
+            [
+                "--gold",
+                str(gold_path),
+                "--config",
+                str(cfg_path),
+                "--base-dir",
+                str(base),
+                "--eval-dir",
+                str(tmp_path / "ev_ts"),
+                "--mode",
+                "end-to-end",
+                "--schedule",
+                "two-stage",
+                "--judge-model",
+                "granite4.2:3b",
+                "--translator-model",
+                "llama3.2:3b",
+                "--pairs",
+                "2",
+                "--out",
+                str(out_ts),
+            ],
+            transport=t_ts,
+        )
+        == 0
+    )
+
+    trans_idx = [i for i, r in enumerate(log_ts) if r["role_hint"] == "translator"]
+    unload_idx = [i for i, r in enumerate(log_ts) if r["path"] == "/api/generate"]
+    judge_idx = [i for i, r in enumerate(log_ts) if r["role_hint"] == "judge"]
+
+    assert trans_idx
+    assert judge_idx
+    assert len(unload_idx) == 1
+    u = unload_idx[0]
+    assert max(trans_idx) < u < min(judge_idx)
+    assert all(i < u for i in trans_idx)
+    assert log_ts[u]["body"] == {"model": "llama3.2:3b", "keep_alive": 0}
+    assert "prompt" not in log_ts[u]["body"]
+
+    d_il = json.loads(out_il.read_text(encoding="utf-8"))
+    d_ts = json.loads(out_ts.read_text(encoding="utf-8"))
+    assert [r["id"] for r in d_ts["items"]] == [r["id"] for r in d_il["items"]]
+    assert d_ts["run"]["phase_totals"]["phase1_s"] is not None
+    assert d_ts["run"]["phase_totals"]["unload_s"] is not None
+    assert d_ts["run"]["phase_totals"]["phase2_s"] is not None
+    assert d_ts["run"]["phase_totals"]["gold_s"] is None
+
+
+# ---- E40 (C6): Outcome unload (ok, error, timeout, unavailable, skipped_*) --------------------
+@pytest.mark.parametrize(
+    ("unload_mode", "expected_outcome", "expect_warning"),
+    [
+        ("ok", "ok", False),
+        ("http500", "error", True),
+        ("timeout", "timeout", True),
+        ("connect_error", "unavailable", True),
+    ],
+)
+def test_e40_c6_unload_outcomes(
+    tmp_path: Path, unload_mode: str, expected_outcome: str, expect_warning: bool
+) -> None:
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+    out = tmp_path / f"c6_{unload_mode}.json"
+    transport, log = _make_ollama_mock_transport(unload_mode=unload_mode)
+    code = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / f"ev_{unload_mode}"),
+            "--mode",
+            "end-to-end",
+            "--schedule",
+            "two-stage",
+            "--judge-model",
+            "granite4.2:3b",
+            "--translator-model",
+            "llama3.2:3b",
+            "--pairs",
+            "2",
+            "--out",
+            str(out),
+        ],
+        transport=transport,
+    )
+    assert code == 0
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["invalid_run"] is False
+    assert data["unload"]["attempted"] is True
+    assert data["unload"]["model"] == "llama3.2:3b"
+    assert data["unload"]["outcome"] == expected_outcome
+    assert data["unload"]["duration_s"] is not None
+    assert ("translator_unload_failed" in data["run"]["warnings"]) is expect_warning
+    assert any(r["role_hint"] == "judge" for r in log)
+    assert not any(
+        c["role"] == "translator" and c.get("phase") == "phase2" for c in data["llm_calls"]
+    )
+
+
+def test_e40_c6_unload_skipped_cases(tmp_path: Path) -> None:
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+
+    # Same model -> skipped_same_model, 0 /api/generate
+    out_same = tmp_path / "c6_same.json"
+    t_same, log_same = _make_ollama_mock_transport(models=("llama3.2:3b",))
+    assert (
+        ev.main(
+            [
+                "--gold",
+                str(gold_path),
+                "--config",
+                str(cfg_path),
+                "--base-dir",
+                str(base),
+                "--eval-dir",
+                str(tmp_path / "ev_same"),
+                "--mode",
+                "end-to-end",
+                "--schedule",
+                "two-stage",
+                "--judge-model",
+                "llama3.2:3b",
+                "--translator-model",
+                "llama3.2:3b",
+                "--pairs",
+                "2",
+                "--out",
+                str(out_same),
+            ],
+            transport=t_same,
+        )
+        == 0
+    )
+    d_same = json.loads(out_same.read_text(encoding="utf-8"))
+    assert d_same["unload"]["attempted"] is False
+    assert d_same["unload"]["outcome"] == "skipped_same_model"
+    assert not any(r["path"] == "/api/generate" for r in log_same)
+
+    # Interleaved -> attempted False, 0 /api/generate
+    out_il = tmp_path / "c6_il.json"
+    t_il, log_il = _make_ollama_mock_transport()
+    assert (
+        ev.main(
+            [
+                "--gold",
+                str(gold_path),
+                "--config",
+                str(cfg_path),
+                "--base-dir",
+                str(base),
+                "--eval-dir",
+                str(tmp_path / "ev_il"),
+                "--mode",
+                "end-to-end",
+                "--schedule",
+                "interleaved",
+                "--judge-model",
+                "granite4.2:3b",
+                "--translator-model",
+                "llama3.2:3b",
+                "--pairs",
+                "2",
+                "--out",
+                str(out_il),
+            ],
+            transport=t_il,
+        )
+        == 0
+    )
+    d_il = json.loads(out_il.read_text(encoding="utf-8"))
+    assert d_il["unload"]["attempted"] is False
+    assert not any(r["path"] == "/api/generate" for r in log_il)
+
+    # Gateway tanpa unload_model (klien palsu) -> skipped_not_supported
+    out_ns = tmp_path / "c6_ns.json"
+    assert (
+        ev.main(
+            [
+                "--gold",
+                str(gold_path),
+                "--config",
+                str(cfg_path),
+                "--base-dir",
+                str(base),
+                "--eval-dir",
+                str(tmp_path / "ev_ns"),
+                "--mode",
+                "end-to-end",
+                "--schedule",
+                "two-stage",
+                "--judge-model",
+                "granite4.2:3b",
+                "--translator-model",
+                "llama3.2:3b",
+                "--pairs",
+                "2",
+                "--out",
+                str(out_ns),
+            ],
+            client_factory=lambda **kw: FakeClientNoTemp(seed=kw["seed"]),
+        )
+        == 0
+    )
+    d_ns = json.loads(out_ns.read_text(encoding="utf-8"))
+    assert d_ns["unload"]["attempted"] is False
+    assert d_ns["unload"]["outcome"] == "skipped_not_supported"
+
+
+# ---- E41 (C7): Interaksi --mode dan --schedule two-stage --------------------------------------
+def test_e41_c7_mode_interactions_with_two_stage(tmp_path: Path) -> None:
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+
+    # end-to-end + two-stage: tanpa gold
+    out_e2e = tmp_path / "c7_e2e.json"
+    t_e2e, _ = _make_ollama_mock_transport()
+    assert (
+        ev.main(
+            [
+                "--gold",
+                str(gold_path),
+                "--config",
+                str(cfg_path),
+                "--base-dir",
+                str(base),
+                "--eval-dir",
+                str(tmp_path / "ev_e2e"),
+                "--mode",
+                "end-to-end",
+                "--schedule",
+                "two-stage",
+                "--judge-model",
+                "granite4.2:3b",
+                "--translator-model",
+                "llama3.2:3b",
+                "--pairs",
+                "2",
+                "--out",
+                str(out_e2e),
+            ],
+            transport=t_e2e,
+        )
+        == 0
+    )
+    d_e2e = json.loads(out_e2e.read_text(encoding="utf-8"))
+    assert d_e2e["run"]["schedule_effective"] == "two-stage"
+    assert "diagnostic_gold_evidence" not in d_e2e
+    assert "judge_gold" not in d_e2e["gateway"]
+
+    # gold-evidence + two-stage: tanpa Tahap 1, skipped_no_phase1, effective interleaved
+    out_g = tmp_path / "c7_g.json"
+    t_g, log_g = _make_ollama_mock_transport()
+    assert (
+        ev.main(
+            [
+                "--gold",
+                str(gold_path),
+                "--config",
+                str(cfg_path),
+                "--base-dir",
+                str(base),
+                "--eval-dir",
+                str(tmp_path / "ev_g"),
+                "--mode",
+                "gold-evidence",
+                "--schedule",
+                "two-stage",
+                "--judge-model",
+                "granite4.2:3b",
+                "--translator-model",
+                "llama3.2:3b",
+                "--pairs",
+                "2",
+                "--out",
+                str(out_g),
+            ],
+            transport=t_g,
+        )
+        == 0
+    )
+    d_g = json.loads(out_g.read_text(encoding="utf-8"))
+    assert d_g["run"]["schedule"] == "two-stage"
+    assert d_g["run"]["schedule_effective"] == "interleaved"
+    assert d_g["unload"]["outcome"] == "skipped_no_phase1"
+    assert d_g["unload"]["attempted"] is False
+    assert not any(r["role_hint"] == "translator" for r in log_g)
+    assert not any(r["path"] == "/api/generate" for r in log_g)
+
+    # both + two-stage: Tahap 1 -> unload -> Tahap 2 -> gold (tanpa penerjemah di gold)
+    out_b = tmp_path / "c7_b.json"
+    t_b, _ = _make_ollama_mock_transport()
+    assert (
+        ev.main(
+            [
+                "--gold",
+                str(gold_path),
+                "--config",
+                str(cfg_path),
+                "--base-dir",
+                str(base),
+                "--eval-dir",
+                str(tmp_path / "ev_b"),
+                "--mode",
+                "both",
+                "--schedule",
+                "two-stage",
+                "--judge-model",
+                "granite4.2:3b",
+                "--translator-model",
+                "llama3.2:3b",
+                "--pairs",
+                "2",
+                "--out",
+                str(out_b),
+            ],
+            transport=t_b,
+        )
+        == 0
+    )
+    d_b = json.loads(out_b.read_text(encoding="utf-8"))
+    assert d_b["run"]["schedule_effective"] == "two-stage"
+    assert d_b["run"]["phase_totals"]["gold_s"] is not None
+    phases_seen = [c["phase"] for c in d_b["llm_calls"]]
+    assert "phase1" in phases_seen
+    assert "phase2" in phases_seen
+    assert "gold" in phases_seen
+    assert max(i for i, p in enumerate(phases_seen) if p == "phase1") < min(
+        i for i, p in enumerate(phases_seen) if p == "phase2"
+    )
+    assert max(i for i, p in enumerate(phases_seen) if p == "phase2") < min(
+        i for i, p in enumerate(phases_seen) if p == "gold"
+    )
+    assert not any(c["role"] == "translator" and c["phase"] == "gold" for c in d_b["llm_calls"])
+
+
+# ---- E42 (C8): Durasi fase dan eval_j5 tidak berubah ------------------------------------------
+def test_e42_c8_phase_durations_and_j5_unchanged(tmp_path: Path) -> None:
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+
+    out_ts = tmp_path / "c8_ts.json"
+    t_ts, _ = _make_ollama_mock_transport()
+    assert (
+        ev.main(
+            [
+                "--gold",
+                str(gold_path),
+                "--config",
+                str(cfg_path),
+                "--base-dir",
+                str(base),
+                "--eval-dir",
+                str(tmp_path / "ev_ts"),
+                "--mode",
+                "end-to-end",
+                "--schedule",
+                "two-stage",
+                "--judge-model",
+                "granite4.2:3b",
+                "--translator-model",
+                "llama3.2:3b",
+                "--pairs",
+                "2",
+                "--out",
+                str(out_ts),
+            ],
+            transport=t_ts,
+        )
+        == 0
+    )
+    d_ts = json.loads(out_ts.read_text(encoding="utf-8"))
+    for item in d_ts["items"]:
+        assert "duration_phase1_s" in item
+        assert "duration_phase2_s" in item
+        assert (
+            abs(item["duration_s"] - (item["duration_phase1_s"] + item["duration_phase2_s"]))
+            <= 0.0002
+        )
+    assert d_ts["criteria"]["J5"]["value"] == ev.eval_j5(d_ts["items"])["value"]
+    assert d_ts["criteria"]["J5"]["status"] == ev.eval_j5(d_ts["items"])["status"]
+
+    out_il = tmp_path / "c8_il.json"
+    t_il, _ = _make_ollama_mock_transport()
+    assert (
+        ev.main(
+            [
+                "--gold",
+                str(gold_path),
+                "--config",
+                str(cfg_path),
+                "--base-dir",
+                str(base),
+                "--eval-dir",
+                str(tmp_path / "ev_il"),
+                "--mode",
+                "end-to-end",
+                "--schedule",
+                "interleaved",
+                "--judge-model",
+                "granite4.2:3b",
+                "--translator-model",
+                "llama3.2:3b",
+                "--pairs",
+                "2",
+                "--out",
+                str(out_il),
+            ],
+            transport=t_il,
+        )
+        == 0
+    )
+    d_il = json.loads(out_il.read_text(encoding="utf-8"))
+    for item in d_il["items"]:
+        assert "duration_phase1_s" not in item
+        assert "duration_phase2_s" not in item
+
+
+# ---- E43 (C9): Varian J5 dan kunci per-item load_duration_s -----------------------------------
+def test_e43_c9_j5_variants_pure_and_item_keys(tmp_path: Path) -> None:
+    items = [
+        {
+            "id": "g1",
+            "set": "V-proxy",
+            "mode": "end-to-end",
+            "duration_s": 10.0,
+            "duration_phase1_s": 2.0,
+            "duration_phase2_s": 8.0,
+        },
+        {
+            "id": "g2",
+            "set": "V-proxy",
+            "mode": "end-to-end",
+            "duration_s": 1.0,
+            "duration_phase1_s": 0.4,
+            "duration_phase2_s": 0.6,
+        },
+        {
+            "id": "g3",
+            "set": "V-proxy",
+            "mode": "end-to-end",
+            "duration_s": 6.0,
+            "duration_phase1_s": 1.0,
+            "duration_phase2_s": 5.0,
+        },
+        {
+            "id": "g4",
+            "set": "V-proxy",
+            "mode": "end-to-end",
+            "duration_s": 4.0,
+            "duration_phase1_s": 1.5,
+            "duration_phase2_s": 2.5,
+        },
+    ]
+    calls = [
+        {
+            "mode": "end-to-end",
+            "set": "V-proxy",
+            "id": "g1",
+            "outcome": "ok",
+            "load_duration_s": 3.0,
+        },
+        {
+            "mode": "end-to-end",
+            "set": "V-proxy",
+            "id": "g1",
+            "outcome": "ok",
+            "load_duration_s": 1.0,
+        },
+        # Clamping ke 0 (load 5.0 > dur 1.0)
+        {
+            "mode": "end-to-end",
+            "set": "V-proxy",
+            "id": "g2",
+            "outcome": "ok",
+            "load_duration_s": 5.0,
+        },
+        # Tanpa load_duration -> unmeasurable
+        {
+            "mode": "end-to-end",
+            "set": "V-proxy",
+            "id": "g3",
+            "outcome": "ok",
+            "load_duration_s": None,
+        },
+        # g4 tanpa panggilan sama sekali (cache hit) -> pakai duration_s = 4.0
+    ]
+    v = ev.compute_j5_variants(items, calls, calls_recorded=True)
+    assert v["median_phase1_s"] == 1.25
+    assert v["median_phase2_s"] == 3.75
+    assert v["n_excl_load"] == 3
+    assert v["n_unmeasurable"] == 1
+    # excl values: g1=6.0, g2=0.0, g4=4.0 -> median = 4.0
+    assert v["median_excl_load_s"] == 4.0
+
+    # Verifikasi kunci item V-proxy saat calls_recorded True vs False
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+    out_rec = tmp_path / "c9_rec.json"
+    t_rec, _ = _make_ollama_mock_transport(load_duration_ns=250_000_000)
+    assert (
+        ev.main(
+            [
+                "--gold",
+                str(gold_path),
+                "--config",
+                str(cfg_path),
+                "--base-dir",
+                str(base),
+                "--eval-dir",
+                str(tmp_path / "ev_rec"),
+                "--mode",
+                "end-to-end",
+                "--judge-model",
+                "granite4.2:3b",
+                "--translator-model",
+                "llama3.2:3b",
+                "--pairs",
+                "2",
+                "--out",
+                str(out_rec),
+            ],
+            transport=t_rec,
+        )
+        == 0
+    )
+    d_rec = json.loads(out_rec.read_text(encoding="utf-8"))
+    for row in d_rec["items"]:
+        if row["set"] == "V-proxy":
+            assert "load_duration_s" in row
+            assert "duration_excl_load_s" in row
+
+    out_norec = tmp_path / "c9_norec.json"
+    assert (
+        ev.main(
+            [
+                "--gold",
+                str(gold_path),
+                "--config",
+                str(cfg_path),
+                "--base-dir",
+                str(base),
+                "--eval-dir",
+                str(tmp_path / "ev_norec"),
+                "--mode",
+                "end-to-end",
+                "--judge-model",
+                "granite4.2:3b",
+                "--translator-model",
+                "llama3.2:3b",
+                "--pairs",
+                "2",
+                "--out",
+                str(out_norec),
+            ],
+            client_factory=lambda **kw: FakeClientNoTemp(seed=kw["seed"]),
+        )
+        == 0
+    )
+    d_norec = json.loads(out_norec.read_text(encoding="utf-8"))
+    for row in d_norec["items"]:
+        assert "load_duration_s" not in row
+        assert "duration_excl_load_s" not in row
+
+
+# ---- E44 (C10): load_summary batas 1.0 s dan "tidak terukur" ----------------------------------
+def test_e44_c10_load_summary_and_unmeasurable_terminal(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls = [
+        {"role": "judge", "phase": "phase2", "outcome": "ok", "load_duration_s": 0.9999},
+        {"role": "judge", "phase": "phase2", "outcome": "ok", "load_duration_s": 1.0},
+        {"role": "judge", "phase": "phase2", "outcome": "ok", "load_duration_s": 2.5},
+        {"role": "judge", "phase": "phase2", "outcome": "ok", "load_duration_s": None},
+        {"role": "judge", "phase": "phase2", "outcome": "error", "load_duration_s": None},
+        {"role": "translator", "phase": "phase1", "outcome": "ok", "load_duration_s": None},
+    ]
+    ls = ev.compute_load_summary(calls)
+    jp = ls["judge|phase2"]
+    assert jp["n_calls_ok"] == 4
+    assert jp["n_load_missing"] == 1
+    assert jp["load_total_s"] == 4.4999
+    assert jp["model_loads"] == 2
+    assert jp["max_load_s"] == 2.5
+
+    tp = ls["translator|phase1"]
+    assert tp["n_calls_ok"] == 1
+    assert tp["n_load_missing"] == 1
+    assert tp["load_total_s"] is None
+    assert tp["model_loads"] is None
+    assert tp["max_load_s"] is None
+
+    # Terminal mencetak "tidak terukur" bila load_duration tidak tersedia
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+    out = tmp_path / "c10.json"
+    t_noload, _ = _make_ollama_mock_transport(load_duration_ns=None)
+    assert (
+        ev.main(
+            [
+                "--gold",
+                str(gold_path),
+                "--config",
+                str(cfg_path),
+                "--base-dir",
+                str(base),
+                "--eval-dir",
+                str(tmp_path / "ev"),
+                "--mode",
+                "end-to-end",
+                "--schedule",
+                "two-stage",
+                "--judge-model",
+                "granite4.2:3b",
+                "--translator-model",
+                "llama3.2:3b",
+                "--pairs",
+                "2",
+                "--out",
+                str(out),
+            ],
+            transport=t_noload,
+        )
+        == 0
+    )
+    stdout = capsys.readouterr().out
+    assert "tidak terukur" in stdout
+    data = json.loads(out.read_text(encoding="utf-8"))
+    for entry in data["load_summary"].values():
+        assert entry["load_total_s"] is None
+        assert entry["model_loads"] is None
+        assert entry["max_load_s"] is None
+
+
+# ---- E45 (C11): Regresi interleaved & jumlah panggilan perf_counter ---------------------------
+def test_e45_c11_interleaved_perf_counter_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+    out = tmp_path / "c11.json"
+    real_pc = ev.time.perf_counter
+    script_pc_calls = 0
+
+    def _counting_pc() -> float:
+        nonlocal script_pc_calls
+        frame = sys._getframe(1)
+        if frame.f_code.co_filename == str(SCRIPT_EV) and frame.f_code.co_name in {
+            "main",
+            "_retrieve_pair",
+            "_judge_pair",
+        }:
+            script_pc_calls += 1
+        return real_pc()
+
+    monkeypatch.setattr(ev.time, "perf_counter", _counting_pc)
+    code = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev"),
+            "--mode",
+            "end-to-end",
+            "--judge-model",
+            "fake-judge",
+            "--pairs",
+            "2",
+            "--out",
+            str(out),
+        ],
+        client_factory=lambda **kw: FakeClientNoTemp(seed=kw["seed"]),
+    )
+    assert code == 0
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["run"]["schedule"] == "interleaved"
+    assert data["run"]["schedule_effective"] == "interleaved"
+    assert data["run"]["judge_think"] == "default"
+    # Tepat 2 panggilan perf_counter() per pasangan e2e di loop utama interleaved
+    assert script_pc_calls == 2 * len(data["items"])
+
+
+# ---- E46 (C12): Validasi opsi CLI --schedule dan --judge-think --------------------------------
+@pytest.mark.parametrize(
+    ("flag", "bad_val"),
+    [("--schedule", "three-stage"), ("--judge-think", "auto")],
+)
+def test_e46_c12_cli_options_validation(tmp_path: Path, flag: str, bad_val: str) -> None:
+    base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
+    with pytest.raises(SystemExit) as exc_info:
+        ev.main(
+            [
+                "--gold",
+                str(gold_path),
+                "--config",
+                str(cfg_path),
+                "--base-dir",
+                str(base),
+                "--judge-model",
+                "m",
+                flag,
+                bad_val,
+                "--check",
+            ]
+        )
+    assert exc_info.value.code == 2
+
+
+# ---- E47 (C13): Privasi pada run dua tahap ----------------------------------------------------
+def test_e47_c13_two_stage_privacy(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    s_claim = "SENTINEL_C13_CLAIM_111"
+    s_note = "SENTINEL_C13_NOTE_222"
+    s_think = "SENTINEL_C13_THINK_333"
+    s_unload = "SENTINEL_C13_UNLOAD_ERR_444"
+    base, gold_path, _, cfg_path = _make_gold_env(
+        tmp_path, claim_sentinel=s_claim, note_sentinel=s_note
+    )
+    out = tmp_path / "c13.json"
+    t_priv, _ = _make_ollama_mock_transport(
+        judge_thinking_calls={1},
+        judge_thinking_text=s_think,
+        unload_mode="http500",
+        unload_error_body=s_unload,
+    )
+    code = ev.main(
+        [
+            "--gold",
+            str(gold_path),
+            "--config",
+            str(cfg_path),
+            "--base-dir",
+            str(base),
+            "--eval-dir",
+            str(tmp_path / "ev"),
+            "--mode",
+            "end-to-end",
+            "--schedule",
+            "two-stage",
+            "--judge-think",
+            "default",
+            "--judge-model",
+            "granite4.2:3b",
+            "--translator-model",
+            "llama3.2:3b",
+            "--pairs",
+            "2",
+            "--out",
+            str(out),
+        ],
+        transport=t_priv,
+    )
+    assert code == 0
+    captured = capsys.readouterr()
+    raw_json = out.read_text(encoding="utf-8")
+    for sentinel in (s_claim, s_note, s_think, s_unload, "SENTINEL_REASON_XYZ", QUOTE_ID):
+        assert sentinel not in raw_json
+        assert sentinel not in captured.out
+        assert sentinel not in captured.err
+
+
+# ---- E48 (C14): Import guard subprocess untuk simbol baru -------------------------------------
+def test_e48_c14_import_guard_new_symbols_no_llm() -> None:
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+    code = (
+        "import importlib.util, sys;"
+        f"s = importlib.util.spec_from_file_location('ev_c14', {str(SCRIPT_EV)!r});"
+        "m = importlib.util.module_from_spec(s); sys.modules['ev_c14'] = m;"
+        "s.loader.exec_module(m);"
+        "llm_mods = [n for n in sys.modules if n.startswith('naskah_lint.llm')];"
+        "assert not llm_mods, llm_mods;"
+        "assert issubclass(m.ThinkNotHonored, RuntimeError);"
+        "assert m.UNLOAD_TIMEOUT_S == 30.0;"
+        "assert m.THINK_PROBE_MAX_CALLS == 3;"
+        "assert m.RELOAD_LOAD_DURATION_S == 1.0;"
         "print('ok')"
     )
     res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
