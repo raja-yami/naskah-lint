@@ -65,7 +65,7 @@ _PART = re.compile(
 )
 _LEAD_WORDS = re.compile(r"^(?:lihat|see|cf\.?|e\.g\.,?|misalnya|bandingkan)\s+", re.IGNORECASE)
 _NARRATIVE = re.compile(
-    rf"\b(?P<name>{_NAME})(?:\s+(?:dkk\.?|et\s+al\.?|(?:&|dan|and)\s+{_NAME}))?,?\s*"
+    rf"\b(?P<name>{_NAME})(?:,?\s+(?:dkk\.?|et\s+al\.?)|\s+(?:&|dan|and)\s+{_NAME})?,?\s*"
     rf"\(\s*(?P<years>{_YLIST})(?:\s*[,:][^)]*)?\)"
 )
 _PREV_WORD = re.compile(r"([\w'’]+)\s+$")

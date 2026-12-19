@@ -73,8 +73,8 @@ _NARRATIVE_CITE = re.compile(
     + r"(?:(?:[ \t]+(?:dan|and|&)[ \t]+|[ \t]+)"
     + _CAP_WORD
     + r"){0,2}"
-    + r"(?:[ \t]+(?:et[ \t]+al\.?|dkk\.?))?)"
-    + r"[ \t]*\(\d{4}[a-z]?\)"
+    + r"(?:,?[ \t]+(?:et[ \t]+al\.?|dkk\.?))?)"
+    + r",?[ \t]*\(\d{4}[a-z]?\)"
 )
 _KEY_YEAR = re.compile(r"\d{4}[a-z]?$")
 _REF_PATTERNS = re.compile(

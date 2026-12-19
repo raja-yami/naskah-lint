@@ -13,6 +13,7 @@ from naskah_lint.parsers.citation_extractor import (
     is_regulation_entry,
     make_key,
 )
+from naskah_lint.parsers.markdown_parser import MarkdownParser
 
 EX = CitationExtractor()
 
@@ -391,3 +392,60 @@ def test_regulation_entries_are_recognised(line: str) -> None:
 
 def test_ordinary_entries_are_not_regulations() -> None:
     assert not is_regulation_entry("Sari, D. (2020). Peraturan daerah dan praktiknya. Jurnal.")
+
+
+# ---- regresi: sitasi naratif berkoma sebelum et al./dkk. -----------------------------------
+
+
+def _md_citations(text: str):
+    return MarkdownParser().parse_text(text, "id").in_text_citations
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_keys", "expected_offsets"),
+    [
+        ("Firdaus, et al. (2022) menyatakan bahwa hasilnya berbeda.", ["firdaus2022"], [0]),
+        ("Firdaus, dkk. (2022) menyatakan bahwa hasilnya berbeda.", ["firdaus2022"], [0]),
+        ("Menurut Firdaus, et al. (2022), hasilnya berbeda.", ["firdaus2022"], [8]),
+        ("Menurut Firdaus, dkk. (2022), hasilnya berbeda.", ["firdaus2022"], [8]),
+        ("Firdaus, et al (2022) menyatakan bahwa hasilnya berbeda.", ["firdaus2022"], [0]),
+        ("Firdaus et al. (2022) menyatakan bahwa hasilnya berbeda.", ["firdaus2022"], [0]),
+        ("Firdaus dkk. (2022) menyatakan bahwa hasilnya berbeda.", ["firdaus2022"], [0]),
+        ("(Firdaus, et al., 2022)", ["firdaus2022"], [0]),
+        ("(Firdaus et al., 2022)", ["firdaus2022"], [0]),
+        ("Firdaus & Sari (2022)", ["firdaus2022"], [0]),
+        ("Firdaus, et al. (2022a, 2022b)", ["firdaus2022a", "firdaus2022b"], [0, 0]),
+        ("Firdaus, et al. (2022: 15)", ["firdaus2022"], [0]),
+    ],
+)
+def test_narrative_comma_before_et_al_positive_and_offsets(
+    text: str, expected_keys: list[str], expected_offsets: list[int]
+) -> None:
+    cites = _md_citations(text)
+    assert [c.citation_key for c in cites] == expected_keys
+    assert [c.location.char_offset if c.location else None for c in cites] == expected_offsets
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Tabel 1, et al. (2020)",
+        "Sumber: Data Diolah (2025).",
+        "TPA Leuwigajah (2005) mengalami longsor.",
+        "Peneliti, dkk. (2025)",
+        "hasil, et al. (2022) menyatakan berbeda.",
+    ],
+)
+def test_narrative_comma_before_et_al_negative(text: str) -> None:
+    assert [c.citation_key for c in _md_citations(text)] == []
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_keys"),
+    [
+        ("Sari, dan Putra (2020)", ["putra2020"]),
+        ("Sari, & Putra (2020)", ["putra2020"]),
+    ],
+)
+def test_narrative_comma_before_connector_unchanged(text: str, expected_keys: list[str]) -> None:
+    assert [c.citation_key for c in _md_citations(text)] == expected_keys

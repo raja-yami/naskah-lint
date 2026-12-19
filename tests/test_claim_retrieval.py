@@ -940,3 +940,25 @@ def test_neutral_query_tokens_matches_retriever_cross_lingual(tmp_path: Path) ->
     res_empty = LexicalRetriever(spy).retrieve(no_neutral, [did], top_k=2)
     assert (res_empty.status, res_empty.reason) == ("empty", "cross_lingual_no_query")
     assert spy.search_calls == 0
+
+
+# ---- 25. sitasi naratif berkoma sebelum et al./dkk. -------------------------------------------
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Firdaus, et al. (2022) menyatakan berbeda.",
+        "Firdaus, dkk. (2022) menyatakan berbeda.",
+        "Menurut Firdaus, et al. (2022), hasilnya berbeda.",
+    ],
+)
+def test_narrative_names_comma_before_et_al_and_dkk(text: str) -> None:
+    assert "firdaus" in _narrative_names(text)
+
+
+def test_narrative_names_legacy_and_non_citation_and_connector_unchanged() -> None:
+    assert _narrative_names("Firdaus et al. (2022) menyatakan berbeda.") == {"firdaus"}
+    assert _narrative_names("Sari dan Putra (2020) menyatakan berbeda.") == {"sari", "putra"}
+    assert _narrative_names("Sari & Putra (2020) menyatakan berbeda.") == {"sari", "putra"}
+    names = _narrative_names("Di Jakarta, metode ini diuji oleh Firdaus, et al. (2022).")
+    assert "firdaus" in names and "jakarta" not in names
+    assert _narrative_names("Sari, dan Putra (2020)") == {"putra"}
