@@ -147,3 +147,10 @@ def test_refs_dir_help_points_to_v03() -> None:
     result = runner.invoke(app, ["check", "--help"])
     assert result.exit_code == 0
     assert "v0.3" in result.output
+
+
+def test_cli_help_has_no_ansi_escapes() -> None:
+    """--help must stay free of ANSI codes even when CI forces a color terminal."""
+    result = runner.invoke(app, ["check", "--help"])
+    assert result.exit_code == 0
+    assert "\x1b" not in result.output

@@ -26,6 +26,19 @@ def sample_md() -> Path:
     return FIXTURES / "sample_slop.md"
 
 
+@pytest.fixture(autouse=True)
+def _no_forced_terminal_colors(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep Typer's --help output free of ANSI escape codes.
+
+    GitHub Actions (GITHUB_ACTIONS, FORCE_COLOR, PY_COLORS) makes typer.rich_utils force a color
+    terminal at import time, which splits option names such as --title-search with ANSI codes and
+    breaks plain-substring assertions on --help output.
+    """
+    import typer.rich_utils as rich_utils
+
+    monkeypatch.setattr(rich_utils, "FORCE_TERMINAL", False, raising=False)
+
+
 def build_sample_docx(path: Path) -> Path:
     """Create a small .docx with slop phrases, an orphan citation, and an OMML equation."""
     doc = new_docx()
