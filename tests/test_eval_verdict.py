@@ -2184,7 +2184,7 @@ def test_e32_exit_codes_and_json_written_on_exit_3(tmp_path: Path) -> None:
 def test_e33_schema_version_2_and_cjv2_docstring(tmp_path: Path) -> None:
     assert ev.SCHEMA_VERSION == 2
     assert ev.__doc__ is not None
-    assert "cjv2" in ev.__doc__
+    assert "cjv3" in ev.__doc__
     assert ("cjv" + "1") not in ev.__doc__
     base, gold_path, _, cfg_path = _make_gold_env(tmp_path)
     out = tmp_path / "schema.json"

@@ -1,4 +1,4 @@
-"""Alat pengembang evaluasi vonis ``ClaimJudge`` (kontrak ``cjv2``) terhadap empat himpunan.
+"""Alat pengembang evaluasi vonis ``ClaimJudge`` (kontrak ``cjv3``) terhadap empat himpunan.
 
 Himpunan yang didukung:
 - ``V-proxy``: 37 butir gold (label dari ``proxy_labels`` di berkas konfigurasi).
@@ -1140,7 +1140,7 @@ def eval_j3s(
 def eval_j4(items: Sequence[dict[str, Any]], *, diagnostic: bool = False) -> dict[str, Any]:
     """J4: porsi vonis mentah non-insufficient/non-None yang lolos verifikasi kutipan.
 
-    Kontrak ``cjv2``: suara ``unsupported`` yang sah tanpa bukti (``degraded_reason is None``,
+    Kontrak ``cjv3``: suara ``unsupported`` yang sah tanpa bukti (``degraded_reason is None``,
     kunci ``evidence_index`` ada pada dict suara dan bernilai ``None``) dikecualikan dari
     penyebut dan dihitung pada ``unsupported_without_evidence``. Dict suara lama tanpa kunci
     ``evidence_index`` tetap masuk penyebut seperti sebelumnya.

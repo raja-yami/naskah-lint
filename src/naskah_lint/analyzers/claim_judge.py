@@ -4,12 +4,13 @@ Salah satu dari dua modul analyzers yang boleh memuat naskah_lint.llm dan semant
 boleh diimpor secara malas saat --semantic. Menilai SATU pasangan klaim-sumber dari potongan
 bukti yang sudah diambil retriever; tidak melakukan retrieval, triase, atau pelaporan.
 
-Kontrak penilai aktif adalah ``cjv2``: vonis ``unsupported`` sah dengan ``evidence_id == "none"``
+Kontrak penilai aktif adalah ``cjv3``: vonis ``unsupported`` sah dengan ``evidence_id == "none"``
 dan ``evidence_quote`` kosong (atau tetap boleh memakai ``C<n>`` dengan kutipan valid). Kombinasi
 ``"none"`` dengan kutipan terisi gagal dengan ``none_with_quote`` (tidak di-retry). Nilai
 ``issue_type`` dinormalisasi ke ``"none"`` untuk ``supported``, ``unsupported``, dan
 ``insufficient_evidence``; hanya ``partially_supported`` dan ``contradicted`` yang mempertahankan
-``issue_type`` dari model.
+``issue_type`` dari model. Skema keluaran memberi batas panjang (``maxLength``) pada ``reason``
+dan ``evidence_quote`` agar grammar backend Ollama menutup string tepat waktu.
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ from naskah_lint.storage.semantic_cache import (
 )
 from naskah_lint.textutils import normalize_search_text, normalize_ws, search_tokens
 
-JUDGE_PROMPT_VERSION = "cjv2"
+JUDGE_PROMPT_VERSION = "cjv3"
 VERDICTS: tuple[str, ...] = (
     "supported",
     "partially_supported",
@@ -64,6 +65,8 @@ DEFAULT_CHUNK_CHAR_LIMIT = 2000
 DEFAULT_MAX_TOKENS = 300
 MIN_QUOTE_TOKENS = 6
 MAX_REASON_CHARS = 200
+# Batas karakter evidence_quote pada skema keluaran (grammar Ollama): ~40 kata x 12 karakter/kata.
+QUOTE_SCHEMA_MAX_CHARS = 480
 
 _MAX_DISPLAY_QUOTE_CHARS = 300
 _RETRY_SUFFIX = "\n\nReturn ONLY valid JSON that follows the schema."
@@ -100,7 +103,12 @@ SYSTEM_TEMPLATE = (
 
 
 def judge_schema(k: int) -> dict[str, Any]:
-    """Bangun JSON schema keluaran penilai untuk ``k`` potongan bukti (``C1..Ck`` + ``none``)."""
+    """Bangun JSON schema keluaran penilai untuk ``k`` potongan bukti (``C1..Ck`` + ``none``).
+
+    Pada backend Ollama dengan ``format`` berupa JSON schema, grammar menulis kunci secara
+    alfabetis (``verdict`` terakhir), dan ``maxLength`` mencegah ``reason`` serta
+    ``evidence_quote`` berjalan tanpa henti.
+    """
     if k < 1:
         raise ValueError("k harus minimal 1")
     return {
@@ -111,9 +119,9 @@ def judge_schema(k: int) -> dict[str, Any]:
                 "type": "string",
                 "enum": [f"C{i}" for i in range(1, k + 1)] + ["none"],
             },
-            "evidence_quote": {"type": "string"},
+            "evidence_quote": {"type": "string", "maxLength": QUOTE_SCHEMA_MAX_CHARS},
             "issue_type": {"type": "string", "enum": list(ISSUE_TYPES)},
-            "reason": {"type": "string"},
+            "reason": {"type": "string", "maxLength": MAX_REASON_CHARS},
         },
         "required": ["verdict", "evidence_id", "evidence_quote", "issue_type", "reason"],
         "additionalProperties": False,
@@ -174,7 +182,7 @@ def validate_judgement(
     claim_text: str,
     excerpt_texts: Sequence[str],
 ) -> tuple[JudgeOutput | None, int | None, str | None, str | None]:
-    """Validasi keluaran JSON mentah model terhadap klaim dan potongan bukti (kontrak ``cjv2``).
+    """Validasi keluaran JSON mentah model terhadap klaim dan potongan bukti (kontrak ``cjv3``).
 
     Mengembalikan ``(output, index_potongan_0based, kutipan_tampil, alasan_gagal)``. Urutan
     pemeriksaan: ``invalid_json``, ``invalid_shape`` (Pydantic ketat), lalu aturan vonis:

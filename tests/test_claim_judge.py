@@ -22,8 +22,10 @@ import pytest
 import naskah_lint.analyzers.claim_translate as claim_translate_mod
 from naskah_lint.analyzers.claim_judge import (
     DEFAULT_CHUNK_CHAR_LIMIT,
+    DEFAULT_MAX_TOKENS,
     JUDGE_PROMPT_VERSION,
     MAX_REASON_CHARS,
+    QUOTE_SCHEMA_MAX_CHARS,
     SYSTEM_TEMPLATE,
     ClaimJudge,
     JudgeOutput,
@@ -43,7 +45,7 @@ from naskah_lint.storage.semantic_cache import (
 )
 from naskah_lint.textutils import normalize_ws
 
-_EXPECTED_PROMPT_HASH = "d89f8f0e1a247eb1c7f5bb28041d241a8c9a12a94fffc2e14e2982a9a0116197"
+_EXPECTED_PROMPT_HASH = "eb5ac6b2d91d3a39320bfc8121b066a0fc2b13c43d28a44733c27c30cc07b8ff"
 _USER_FORMAT_LITERAL = (
     '<claim>\n{claim}\n</claim>\n<excerpt id="C{i}" pages="{p}">\n{text}\n</excerpt>'
 )
@@ -979,7 +981,7 @@ def test_j10_prompt_version_guard() -> None:
     assert digest == _EXPECTED_PROMPT_HASH, (
         "Prompt/skema berubah: naikkan JUDGE_PROMPT_VERSION dan perbarui hash di tes ini."
     )
-    assert JUDGE_PROMPT_VERSION == "cjv2"
+    assert JUDGE_PROMPT_VERSION == "cjv3"
 
 
 # ---- J11. stats, invalid_fraction, dan durations --------------------------------------------
@@ -1268,7 +1270,7 @@ def test_j16_cache_ignores_previous_prompt_version(tmp_path: Path) -> None:
     cache = SemanticCache(tmp_path / "semantic.sqlite")
     ev = _make_evidence("alpha beta gamma delta epsilon zeta eta theta")
     claim = "claim cached under previous version"
-    prev_version = f"{JUDGE_PROMPT_VERSION[:-1]}1"
+    prev_version = "cjv2"
     assert prev_version != JUDGE_PROMPT_VERSION
 
     old_key = VerdictKey(
@@ -1291,3 +1293,44 @@ def test_j16_cache_ignores_previous_prompt_version(tmp_path: Path) -> None:
     assert judge.stats["llm_calls"] == 1
     assert res.verdict == "unsupported"
     assert res.prompt_version == JUDGE_PROMPT_VERSION
+
+
+# ---- G1-G3. Batas panjang skema keluaran (kontrak cjv3) -----------------------------------------
+def test_g1_schema_length_caps() -> None:
+    for k in (1, 2, 4, 8):
+        schema = judge_schema(k)
+        props = schema["properties"]
+        assert props["reason"] == {"type": "string", "maxLength": MAX_REASON_CHARS}
+        assert props["evidence_quote"] == {"type": "string", "maxLength": QUOTE_SCHEMA_MAX_CHARS}
+        assert MAX_REASON_CHARS == 200
+        assert QUOTE_SCHEMA_MAX_CHARS == 480
+        assert list(props) == ["verdict", "evidence_id", "evidence_quote", "issue_type", "reason"]
+        assert schema["required"] == [
+            "verdict",
+            "evidence_id",
+            "evidence_quote",
+            "issue_type",
+            "reason",
+        ]
+        assert schema["additionalProperties"] is False
+        assert "maxLength" not in props["verdict"]
+        assert "maxLength" not in props["evidence_id"]
+        assert "maxLength" not in props["issue_type"]
+
+
+def test_g2_worst_case_output_fits_max_tokens() -> None:
+    skeleton = len(
+        '{"evidence_id": "C4", "evidence_quote": "", "issue_type": "causal_vs_correlation", '
+        '"reason": "", "verdict": "insufficient_evidence"}'
+    )
+    worst_chars = QUOTE_SCHEMA_MAX_CHARS + MAX_REASON_CHARS + skeleton
+    assert DEFAULT_MAX_TOKENS == 300
+    assert worst_chars <= DEFAULT_MAX_TOKENS * 2.75
+
+
+def test_g3_schema_is_fresh_and_serializable() -> None:
+    first = judge_schema(2)
+    first["properties"]["reason"]["maxLength"] = 1
+    second = judge_schema(2)
+    assert second["properties"]["reason"]["maxLength"] == MAX_REASON_CHARS
+    json.dumps(second, sort_keys=True)
