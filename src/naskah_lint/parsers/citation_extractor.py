@@ -96,6 +96,8 @@ _AUTHOR_FORM = re.compile(
     rf"(?P<c>{_NAME})\s+(?!(?:{_ORG_SUFFIXES})(?!\w))[A-ZÀ-Þ]{{1,2}}(?!\w)"
     rf"(?=\s*[.,&]|\s*$|\s+(?:dan|and)\b)"
 )
+# Satu kata nama penulis (partikel boleh): penjangkaran penulis pertama ke segmen koma pertama.
+_SINGLE_NAME = re.compile(rf"{_PARTICLE_RE}{_NAME}")
 _NO_FIRST_AUTHOR = re.compile(r"\s*[,;&]")  # entri terpotong: ", J.L., & Mc. Clusky, ..."
 _BRACKET_ABBR = re.compile(r"^\[([^\]]{2,20})\]\s*(.*)$")  # "[BPS] Badan Pusat Statistik"
 _PAREN_ABBR = re.compile(r"^(.*?)\s*\(([A-Z]{2,10})\)$")  # "Nama Lengkap (FAO)"
@@ -667,9 +669,11 @@ class CitationExtractor:
                 authors = list(fallback_authors)
                 first_phrase = authors[0]
         elif year_str and prefix and len(prefix) <= 250 and not _NO_FIRST_AUTHOR.match(prefix):
-            authors = [
-                (m.group("s") or m.group("c")).strip() for m in _AUTHOR_FORM.finditer(prefix)
-            ]
+            matches = list(_AUTHOR_FORM.finditer(prefix))
+            authors = [(m.group("s") or m.group("c")).strip() for m in matches]
+            anchored = self._anchored_first_author(prefix, matches)
+            if anchored is not None:
+                authors = [anchored, *(a for a in authors if a != anchored)]
             if authors:
                 first_phrase = authors[0]
             else:
@@ -795,6 +799,30 @@ class CitationExtractor:
         title_seg = segs[title_idx] if title_idx < len(segs) else ""
         title = title_seg.strip(' .,*_"\u201c\u201d') or None
         return year, authors, aliases, title
+
+    @staticmethod
+    def _anchored_first_author(prefix: str, matches: Sequence[re.Match[str]]) -> str | None:
+        """Penulis pertama dari segmen koma pertama prefix bila hasil cocok pertama menyimpang.
+
+        Berlaku untuk "Nama, NamaDepan., ..." (nama depan lengkap) dan inisial dua huruf
+        ("Nama, Ab. C., ..."): bentuk itu tidak dikenali ``_AUTHOR_FORM`` sehingga hasil cocok
+        pertama berasal dari penulis lain atau tidak ada. Syarat: prefix berkoma tanpa kurung
+        atau siku, segmen pertama satu kata nama (partikel boleh, tanpa digit, bukan kata label),
+        dan hasil cocok pertama tidak berawal di segmen itu.
+        """
+        if "(" in prefix or "[" in prefix:
+            return None
+        head, comma, _ = prefix.partition(",")
+        segment = head.strip()
+        if not comma or not segment or re.search(r"\d", segment):
+            return None
+        if segment.lower() in _NOT_AUTHORS or segment.lower() in _LABEL_WORDS:
+            return None
+        if not _SINGLE_NAME.fullmatch(segment):
+            return None
+        if matches and matches[0].start() < len(head):
+            return None
+        return CitationExtractor._person_surname_phrase(segment) or None
 
     @staticmethod
     def _guess_title(after_year: str) -> str | None:

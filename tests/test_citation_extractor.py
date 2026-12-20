@@ -449,3 +449,81 @@ def test_narrative_comma_before_et_al_negative(text: str) -> None:
 )
 def test_narrative_comma_before_connector_unchanged(text: str, expected_keys: list[str]) -> None:
     assert [c.citation_key for c in _md_citations(text)] == expected_keys
+
+
+# ---- penjangkaran penulis pertama ke segmen koma pertama ------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("entry", "key"),
+    [
+        # nama depan lengkap bertitik: "Nama, NamaDepan., NamaDepan., Nama, NamaDepan Nama."
+        (
+            "Rahman, Siti., Ayu., Putra, Budi Santoso. (2016). Judul penelitian contoh.",
+            "rahman2016",
+        ),
+        # inisial dua huruf: hasil cocok pertama tadinya penulis kedua
+        (
+            "Hartono, Ab. C. D., Pranoto, & Lestari, E. (2016). Judul penelitian contoh.",
+            "hartono2016",
+        ),
+        ("Hartono, Ab. (1994). Judul penelitian contoh.", "hartono1994"),
+        ("Hartono, Budi I. (2003). Judul penelitian contoh.", "hartono2003"),
+        (
+            "Hartono, Budi, Santoso, Andi, and Wijaya, Citra (2010). Judul penelitian contoh.",
+            "hartono2010",
+        ),
+        ("van der Berg, Ab. C. (2017). Judul penelitian contoh.", "berg2017"),
+        ("KrisnaHarahap, Ab. (2019). Judul penelitian contoh.", "harahap2019"),
+        ("UNESCO, Paris. (2020). Judul penelitian contoh.", "unesco2020"),
+    ],
+)
+def test_first_author_anchored_to_first_comma_segment(entry: str, key: str) -> None:
+    parsed = EX.parse_reference(entry)
+    assert parsed.citation_key == key
+    assert parsed.authors[0].split()[-1].lower() == key[:-4]
+
+
+@pytest.mark.parametrize(
+    ("entry", "key"),
+    [
+        ("Sari, D. A., & Wijaya, B. (2020). Judul penelitian contoh.", "sari2020"),
+        ("Sari, D. (2020). Judul penelitian contoh.", "sari2020"),
+        ("Sugandi, & Alexander, E. (2018). Judul penelitian contoh.", "sugandi2018"),
+        ("van der Berg, A. C. (2017). Judul penelitian contoh.", "berg2017"),
+        ("Marpaung H, Ardiansyah HI. (2015). Judul penelitian contoh.", "marpaung2015"),
+        ("KrisnaHarahap, A. B. (2019). Judul penelitian contoh.", "krisnaharahap2019"),
+        (
+            "[BPS] Badan Pusat Statistik. (2020). Judul penelitian contoh.",
+            "badanpusatstatistik2020",
+        ),
+        ("Kementerian Kesehatan RI. (2020). Judul penelitian contoh.", "kementeriankesehatan2020"),
+        ("UNESCO. (2020). Judul penelitian contoh.", "unesco2020"),
+        ("Hartono, dkk. (2016). Judul penelitian contoh.", "hartono2016"),
+    ],
+)
+def test_first_author_anchoring_leaves_other_entries_unchanged(entry: str, key: str) -> None:
+    assert bib_key(entry) == key
+
+
+def test_anchored_first_author_is_listed_first_and_coauthors_are_kept() -> None:
+    full_given = EX.parse_reference(
+        "Rahman, Siti., Ayu., Putra, Budi Santoso. (2016). Judul penelitian contoh."
+    )
+    assert full_given.authors == ["Rahman"]
+    two_letter = EX.parse_reference(
+        "Hartono, Ab. C. D., Pranoto, & Lestari, E. (2016). Judul penelitian contoh."
+    )
+    assert two_letter.authors == ["Hartono", "Pranoto", "Lestari"]
+    assert two_letter.alias_keys == []
+    assert keys("Menurut Hartono dkk. (2016) hasilnya beda.") == [two_letter.citation_key]
+
+
+def test_ditto_dash_follows_anchored_first_author() -> None:
+    doc = _bib_document(
+        [
+            "Hartono, Ab. C. D., Pranoto, & Lestari, E. (2016). Judul penelitian contoh.",
+            "--------------. (2017). Judul lain.",
+        ]
+    )
+    assert [e.citation_key for e in EX.extract_bibliography(doc)] == ["hartono2016", "hartono2017"]
