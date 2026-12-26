@@ -25,7 +25,7 @@ from naskah_lint.config import (
     load_profile,
     resolve_rules_dir,
 )
-from naskah_lint.models.schemas import AuditReport, Document, Issue
+from naskah_lint.models.schemas import AuditReport, Document, DocumentFormat, Issue
 from naskah_lint.parsers.base import BaseParser
 from naskah_lint.parsers.docx_parser import DocxParser
 from naskah_lint.parsers.latex_parser import LatexParser
@@ -59,6 +59,42 @@ def select_parser(path: Path) -> BaseParser:
         f"Format '{path.suffix or path.name}' tidak dikenali. Didukung: .md, .docx, .pdf "
         "(.tex masih roadmap)."
     )
+
+
+def _summarize_docx_tables(tables: list[dict[str, Any]]) -> dict[str, Any]:
+    """Build privacy-safe structural coverage metrics for extracted DOCX body tables."""
+    complete = 0
+    partial = 0
+    failed = 0
+    cells_read = 0
+    attention: list[dict[str, Any]] = []
+    for table in tables:
+        status = str(table.get("status", "failed"))
+        if status == "complete":
+            complete += 1
+        elif status == "partial":
+            partial += 1
+        else:
+            failed += 1
+        for row in table.get("rows", []):
+            for cell in row:
+                if cell is not None:
+                    cells_read += 1
+        if status != "complete":
+            attention.append(
+                {
+                    "ordinal": int(table.get("ordinal", 0)),
+                    "reason": str(table.get("reason") or status),
+                }
+            )
+    return {
+        "total": len(tables),
+        "complete": complete,
+        "partial": partial,
+        "failed": failed,
+        "cells_read": cells_read,
+        "attention": attention,
+    }
 
 
 def run_check(
@@ -199,6 +235,9 @@ def run_check(
             notes.append(
                 f"Pemeriksaan '{name}' aktif di profil tetapi belum tersedia, dilewati: {label}."
             )
+    if document.format == DocumentFormat.DOCX:
+        metrics["docx_tables"] = _summarize_docx_tables(document.metadata.get("tables", []))
+
     for warning in document.metadata.get("parse_warnings", []):
         notes.append(f"Parser: {warning}")
 

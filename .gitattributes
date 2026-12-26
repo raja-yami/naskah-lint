@@ -1,0 +1,5 @@
+tests/fixtures/**/*.md text eol=lf
+tests/fixtures/**/*.txt text eol=lf
+tests/fixtures/**/*.json text eol=lf
+tests/fixtures/**/*.docx binary
+tests/fixtures/**/*.pdf binary

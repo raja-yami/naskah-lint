@@ -75,6 +75,24 @@ class CitedSentence:
     keys: tuple[str, ...]
 
 
+def bibliography_key_map(document: Document) -> dict[str, tuple[int, ...]]:
+    """Map every bibliography citation key and alias to unique bibliography entry indices.
+
+    Primary key and aliases belonging to the same bibliography entry are counted once, so a
+    single entry never marks itself ambiguous. More than one distinct index indicates a key
+    collision.
+    """
+    mapping: dict[str, list[int]] = {}
+    for index, entry in enumerate(document.bibliography_entries):
+        seen_in_entry: set[str] = set()
+        for key in (entry.citation_key, *entry.alias_keys):
+            if not key or key in seen_in_entry:
+                continue
+            seen_in_entry.add(key)
+            mapping.setdefault(key, []).append(index)
+    return {key: tuple(indices) for key, indices in mapping.items()}
+
+
 def _keys_between(citations: list[Citation], start: int, end: int) -> list[str]:
     keys: list[str] = []
     for citation in citations:

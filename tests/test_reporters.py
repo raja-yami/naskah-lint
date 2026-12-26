@@ -83,3 +83,70 @@ def test_json_report_roundtrip(sample_md: Path, rules_dir: Path, tmp_path: Path)
     restored = AuditReport.model_validate_json(path.read_text(encoding="utf-8"))
     assert restored.summary == report.summary
     assert [i.rule_id for i in restored.issues] == [i.rule_id for i in report.issues]
+
+
+def test_reporters_show_docx_tables_and_lexical_numbers_honestly(tmp_path: Path) -> None:
+    report = AuditReport(
+        document_path=tmp_path / "naskah.docx",
+        metrics={
+            "docx_tables": {
+                "total": 3,
+                "complete": 2,
+                "partial": 1,
+                "failed": 0,
+                "cells_read": 14,
+                "attention": [{"ordinal": 3, "reason": "nested_table"}],
+            },
+            "source_grounding_number_present_lexical": 2,
+            "source_grounding_number_checked": 3,
+            "source_grounding_number_flagged": 1,
+        },
+    )
+    buf = io.StringIO()
+    TerminalReporter(Console(file=buf, width=140, color_system=None)).render(report)
+    term = buf.getvalue()
+    html = HtmlReporter().render(report)
+
+    expected = "Tabel DOCX: 2 dari 3 terbaca lengkap, 1 parsial, 0 gagal"
+    assert expected in term
+    assert "3" in term and "nested_table" in term
+    assert "Angka ditemukan secara leksikal" in term
+    assert "variabel" in term and "satuan" in term
+    assert "diverifikasi" not in term.lower()
+
+    assert "Tabel DOCX" in html
+    assert "2 dari 3 terbaca lengkap, 1 parsial, 0 gagal" in html
+    assert "3" in html and "nested_table" in html
+    assert "Angka ditemukan secara leksikal" in html
+    assert "variabel" in html and "satuan" in html
+
+
+def test_reporters_hide_docx_tables_when_absent_and_escape_attention(tmp_path: Path) -> None:
+    legacy = AuditReport(document_path=tmp_path / "lama.md")
+    buf = io.StringIO()
+    TerminalReporter(Console(file=buf, width=120, color_system=None)).render(legacy)
+    assert "Tabel DOCX" not in buf.getvalue()
+    assert "Angka ditemukan secara leksikal" not in buf.getvalue()
+    legacy_html = HtmlReporter().render(legacy)
+    assert "Tabel DOCX" not in legacy_html
+    assert "Angka ditemukan secara leksikal" not in legacy_html
+
+    crafted = AuditReport(
+        document_path=tmp_path / "aman.docx",
+        metrics={
+            "docx_tables": {
+                "total": 1,
+                "complete": 0,
+                "partial": 1,
+                "failed": 0,
+                "cells_read": 2,
+                "attention": [{"ordinal": 1, "reason": "<script>alert(1)</script>[red]x[/red]"}],
+            }
+        },
+    )
+    html = HtmlReporter().render(crafted)
+    assert "<script>alert(1)</script>" not in html
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
+    buf2 = io.StringIO()
+    TerminalReporter(Console(file=buf2, width=140, color_system=None)).render(crafted)
+    assert "[red]x[/red]" in buf2.getvalue()

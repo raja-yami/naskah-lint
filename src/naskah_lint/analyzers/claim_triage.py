@@ -16,10 +16,15 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from naskah_lint.analyzers._common import CitedSentence, cited_sentences, section_paths
+from naskah_lint.analyzers._common import (
+    CitedSentence,
+    bibliography_key_map,
+    cited_sentences,
+    section_paths,
+)
 from naskah_lint.analyzers.source_grounding import claim_numbers, mask_quotes
 from naskah_lint.config import ProfileConfig
-from naskah_lint.models.schemas import Citation, Document
+from naskah_lint.models.schemas import Document
 from naskah_lint.storage.refs_resolver import RefsResolver, Resolution
 
 DEFAULT_MAX_CLAIMS = 40
@@ -204,16 +209,19 @@ def _category(resolution: Resolution) -> str:
 
 def build_source_map(document: Document, resolver: RefsResolver) -> dict[str, SourceRef]:
     """Petakan setiap kunci sitasi naskah ke ``SourceRef`` (status PDF lokal di ``./refs/``)."""
-    entries: dict[str, Citation] = {}
-    for entry in document.bibliography_entries:
-        for key in (entry.citation_key, *entry.alias_keys):
-            if key:
-                entries.setdefault(key, entry)
+    key_map = bibliography_key_map(document)
     result: dict[str, SourceRef] = {}
     keys = sorted({c.citation_key for c in document.in_text_citations if c.citation_key})
     for key in keys:
-        found = entries.get(key)
-        resolution = resolver.resolve(found) if found else resolver.resolve_key(key)
+        indices = key_map.get(key, ())
+        if len(indices) > 1:
+            result[key] = SourceRef(doc_id=None, category="ambiguous")
+            continue
+        resolution = (
+            resolver.resolve(document.bibliography_entries[indices[0]])
+            if len(indices) == 1
+            else resolver.resolve_key(key)
+        )
         category = _category(resolution)
         if category == "ok" and resolution.doc_id is None:
             category = "error"

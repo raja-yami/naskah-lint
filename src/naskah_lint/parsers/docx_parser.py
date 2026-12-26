@@ -3,20 +3,36 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from pathlib import Path
 from statistics import median
 from typing import Any
 
 from docx import Document as open_docx
 from docx.oxml import parse_xml
+from docx.table import Table as DocxTable
+from docx.text.paragraph import Paragraph as DocxParagraph
 
 from naskah_lint.models.schemas import Document, DocumentFormat
-from naskah_lint.parsers.base import BaseParser, Block, assemble_document
+from naskah_lint.parsers.base import (
+    BaseParser,
+    Block,
+    TablePayload,
+    TableStatus,
+    assemble_document,
+)
 from naskah_lint.parsers.headings import NUM_HEADING, classify_unstyled_heading
 from naskah_lint.textutils import normalize_ws
 
 _MATH_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 _WORD_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_W_P = f"{{{_WORD_NS}}}p"
+_W_TBL = f"{{{_WORD_NS}}}tbl"
+_W_DRAWING = f"{{{_WORD_NS}}}drawing"
+_W_PICT = f"{{{_WORD_NS}}}pict"
+_W_TXBX = f"{{{_WORD_NS}}}txbxContent"
+_M_OMATH = f"{{{_MATH_NS}}}oMath"
+_UNREPRESENTED_CELL_TAGS = (_W_DRAWING, _W_PICT, _W_TXBX, _M_OMATH)
 _FOOTNOTE_REF = f"{{{_WORD_NS}}}footnoteReference"
 _ENDNOTE_REF = f"{{{_WORD_NS}}}endnoteReference"
 _FOOTNOTE_TAGS = (_FOOTNOTE_REF, _ENDNOTE_REF)
@@ -126,6 +142,62 @@ def _all_bold(paragraph: Any) -> bool:
     return True
 
 
+def _iter_body_xml(docx_file: Any) -> Iterator[DocxParagraph | DocxTable]:
+    """Iterate direct body ``w:p`` and ``w:tbl`` children in document order using python-docx."""
+    parent = getattr(docx_file, "_body", docx_file)
+    for child in docx_file.element.body:
+        if child.tag == _W_P:
+            yield DocxParagraph(child, parent)
+        elif child.tag == _W_TBL:
+            yield DocxTable(child, parent)
+
+
+def _iter_body_items(docx_file: Any) -> Iterator[DocxParagraph | DocxTable]:
+    """Use ``iter_inner_content()`` when available, otherwise fall back to direct body XML."""
+    inner = getattr(docx_file, "iter_inner_content", None)
+    if callable(inner):
+        yield from inner()
+        return
+    yield from _iter_body_xml(docx_file)
+
+
+def _extract_table(table: DocxTable) -> TablePayload:
+    """Extract a body table into a matrix of unique physical cell strings and merge slots."""
+    rows: list[list[str | None]] = []
+    seen_tcs: set[Any] = set()
+    has_nested = False
+    has_unrepresented = False
+    try:
+        for row in table.rows:
+            out_row: list[str | None] = []
+            for cell in row.cells:
+                tc = cell._tc
+                if tc in seen_tcs:
+                    out_row.append(None)
+                    continue
+                seen_tcs.add(tc)
+                if cell.tables or tc.find(f".//{_W_TBL}") is not None:
+                    has_nested = True
+                if any(tc.find(f".//{tag}") is not None for tag in _UNREPRESENTED_CELL_TAGS):
+                    has_unrepresented = True
+                out_row.append(cell.text)
+            rows.append(out_row)
+    except Exception:
+        if not rows:
+            return TablePayload(rows=[], status="failed", reason="read_error")
+        return TablePayload(rows=rows, status="partial", reason="partial_read_error")
+
+    status: TableStatus = "complete"
+    reason: str | None = None
+    if has_nested:
+        status = "partial"
+        reason = "nested_table"
+    elif has_unrepresented:
+        status = "partial"
+        reason = "unrepresented_content"
+    return TablePayload(rows=rows, status=status, reason=reason)
+
+
 class DocxParser(BaseParser):
     """Parses Microsoft Word (.docx) manuscripts into normalized Document objects.
 
@@ -135,8 +207,9 @@ class DocxParser(BaseParser):
     dan berpola `BAB I` / `1.2 Judul` / judul bagian baku). Heading palsu mengeluarkan paragraf
     dari pemeriksaan, sehingga presisi diutamakan. Kutipan blok dari style
     `Quote`/`Block Text`/`Kutipan`, dan persamaan dari elemen OMML (`m:oMath`) dicatat di
-    `metadata["equations"]`. Tabel, kotak teks, dan header/footer dilewati (dicatat di
-    `metadata["parse_warnings"]`). Isi catatan kaki/akhir (`footnotes.xml`, `endnotes.xml`)
+    `metadata["equations"]`. Tabel body diekstrak secara struktural ke `metadata["tables"]`
+    (tidak dicampur ke `raw_text`, sitasi, daftar pustaka, atau linter gaya bahasa). Kotak teks
+    dan header/footer tidak diekstrak. Isi catatan kaki/akhir (`footnotes.xml`, `endnotes.xml`)
     dibaca dan dipetakan ke paragraf yang merujuknya (`metadata["footnote_notes"]`); sitasi di
     dalamnya dihitung sebagai sitasi paragraf perujuk. Nomor halaman tidak tersedia dari file
     .docx, sehingga lokasi memakai nomor paragraf.
@@ -149,7 +222,7 @@ class DocxParser(BaseParser):
         return path.suffix.lower() == ".docx"
 
     def parse(self, path: Path, language: str = "id") -> Document:
-        """Extract headings, paragraphs, block quotes, footnotes, and equation markers."""
+        """Extract headings, paragraphs, block quotes, tables, footnotes, and equations."""
         try:
             docx_file = open_docx(str(path))
         except Exception as exc:  # python-docx raises several unrelated error types
@@ -167,11 +240,23 @@ class DocxParser(BaseParser):
         body_size = self._body_font_size(docx_file.paragraphs)
         blocks: list[Block] = []
         heuristic: set[int] = set()
-        for number, paragraph in enumerate(docx_file.paragraphs, start=1):
+        para_number = 0
+        table_ordinal = 0
+        for item in _iter_body_items(docx_file):
+            if isinstance(item, DocxTable):
+                table_ordinal += 1
+                payload = _extract_table(item)
+                blocks.append(Block("", "table", table=payload))
+                if payload.status == "failed":
+                    warnings.append(
+                        f"Tabel {table_ordinal} gagal dibaca ({payload.reason or 'read_error'})."
+                    )
+                continue
+            para_number += 1
             try:
-                made = self._blocks_from_paragraph(paragraph, notes, body_size)
+                made = self._blocks_from_paragraph(item, notes, body_size)
             except Exception as exc:  # never crash on one complex element
-                warnings.append(f"Paragraf {number} dilewati: {exc}")
+                warnings.append(f"Paragraf {para_number} dilewati: {exc}")
                 continue
             for block, is_heuristic in made:
                 if is_heuristic:
@@ -180,8 +265,6 @@ class DocxParser(BaseParser):
 
         blocks = self._demote_heuristic_lists(blocks, heuristic)
 
-        if docx_file.tables:
-            warnings.append(f"{len(docx_file.tables)} tabel dilewati (belum didukung).")
         footnote_total = sum(block.footnote_refs for block in blocks)
         read_total = sum(len(block.footnote_notes) for block in blocks)
         readable = notes_ok and (read_total > 0 or footnote_total == 0)

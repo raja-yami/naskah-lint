@@ -10,17 +10,29 @@ from typer.testing import CliRunner
 
 from naskah_lint.analyzers.source_grounding import (
     SourceGroundingAnalyzer,
+    all_numbers,
     claim_numbers,
     numeric_variants,
     quote_fragments,
     squash,
 )
 from naskah_lint.cli import app
-from naskah_lint.models.schemas import Issue, IssueCategory, Severity
+from naskah_lint.config import ProfileConfig
+from naskah_lint.models.schemas import (
+    Citation,
+    Document,
+    Issue,
+    IssueCategory,
+    Paragraph,
+    Section,
+    Severity,
+    SourceLocation,
+)
 from naskah_lint.pipeline import run_check, select_parser
-from naskah_lint.storage.refs_index import RefsIndex
+from naskah_lint.storage.refs_index import ChunkRecord, RefsIndex
 from naskah_lint.storage.refs_indexer import RefsIndexer
 from naskah_lint.storage.refs_resolver import RefsResolver
+from naskah_lint.textutils import normalize_search_text, search_tokens
 from pdf_factory import write_blank_pdf, write_text_pdf
 
 QUOTE_EXACT = "reaction rate increases markedly at elevated temperature in heterogeneous catalysis"
@@ -399,3 +411,409 @@ def test_cli_check_with_refs_dir_writes_json_and_help_is_honest(
 
     missing = runner.invoke(app, ["check", str(doc), "--refs-dir", str(tmp_path / "tidak_ada")])
     assert missing.exit_code == 1 and "tidak ditemukan" in missing.output
+
+
+# ---- Checkpoint 1A: NL-01 (urutan fragmen & overlap chunk) -----------------------------------
+
+
+def test_quote_fragments_require_order_and_separate_occurrences(tmp_path: Path) -> None:
+    refs = tmp_path / "refs"
+    frag_a = "catalytic activity rises sharply"
+    frag_b = "thermal stability persists longer"
+    write_text_pdf(
+        refs / "sari-2020.pdf",
+        [[f"In our experiment, {frag_a} during testing and {frag_b} across cycles."]],
+    )
+    # Q1: urutan benar -> lolos
+    ok_text = (
+        f'# Bab\n\nSari (2020) mencatat "{frag_a} [...] {frag_b}".\n\n'
+        "# Daftar Pustaka\n\nSari, D. (2020). Catalysis. J, 1(1), 1-2.\n"
+    )
+    a_ok, issues_ok = _analyze(tmp_path, refs, tmp_path / "q1.sqlite", ok_text)
+    assert [i for i in issues_ok if i.rule_id == "GROUND-003"] == []
+    assert a_ok.last_metrics["source_grounding_quote_verified"] == 1
+
+    # Q2: urutan terbalik -> GROUND-003
+    rev_text = (
+        f'# Bab\n\nSari (2020) mencatat "{frag_b} [...] {frag_a}".\n\n'
+        "# Daftar Pustaka\n\nSari, D. (2020). Catalysis. J, 1(1), 1-2.\n"
+    )
+    a_rev, issues_rev = _analyze(tmp_path, refs, tmp_path / "q2.sqlite", rev_text)
+    assert len([i for i in issues_rev if i.rule_id == "GROUND-003"]) == 1
+    assert a_rev.last_metrics["source_grounding_quote_verified"] == 0
+
+    # Q3: fragmen sama dua kali, sumber hanya sekali -> GROUND-003
+    dup_text = (
+        f'# Bab\n\nSari (2020) mencatat "{frag_a} ... {frag_a}".\n\n'
+        "# Daftar Pustaka\n\nSari, D. (2020). Catalysis. J, 1(1), 1-2.\n"
+    )
+    a_dup, issues_dup = _analyze(tmp_path, refs, tmp_path / "q3.sqlite", dup_text)
+    assert len([i for i in issues_dup if i.rule_id == "GROUND-003"]) == 1
+    assert a_dup.last_metrics["source_grounding_quote_verified"] == 0
+
+
+def test_quote_repeated_fragment_passes_when_twice_but_fails_in_overlap(tmp_path: Path) -> None:
+    frag = "reaction equilibrium shifts markedly"
+    # Q4: sumber benar-benar memuat fragmen dua kali -> lolos
+    refs_twice = tmp_path / "refs_twice"
+    write_text_pdf(
+        refs_twice / "sari-2020.pdf",
+        [[f"First finding shows {frag} here. Later finding confirms {frag} again."]],
+    )
+    quote_twice = (
+        f'# Bab\n\nSari (2020) menulis "{frag} ... {frag}".\n\n'
+        "# Daftar Pustaka\n\nSari, D. (2020). Equilibrium. J, 1(1), 1-2.\n"
+    )
+    a4, issues4 = _analyze(tmp_path, refs_twice, tmp_path / "q4.sqlite", quote_twice)
+    assert [i for i in issues4 if i.rule_id == "GROUND-003"] == []
+    assert a4.last_metrics["source_grounding_quote_verified"] == 1
+
+    # Q5: fragmen hanya muncul SEKALI tepat di zona overlap chunk -> wajib GROUND-003
+    refs_ov = tmp_path / "refs_ov"
+    unique_words = [f"term{n:03d}" for n in range(220)]
+    write_text_pdf(refs_ov / "sari-2020.pdf", [[" ".join(unique_words)]])
+    db_ov = tmp_path / "q5.sqlite"
+    probe = RefsIndex(db_ov, use_fts=False)
+    RefsIndexer(probe).sync(refs_ov)
+    chunks = probe.chunks_for_doc(probe.list_docs()[0].doc_id)
+    assert len(chunks) >= 2
+    first, second = chunks[0], chunks[1]
+    assert second.char_start < first.char_end
+    overlap = first.text[second.char_start - first.char_start :]
+    overlap_words = overlap.split()
+    assert len(overlap_words) >= 4
+    ov_frag = " ".join(overlap_words[:4])
+    assert ov_frag in first.text and ov_frag in second.text
+    quote_ov = (
+        f'# Bab\n\nSari (2020) menulis "{ov_frag} ... {ov_frag}".\n\n'
+        "# Daftar Pustaka\n\nSari, D. (2020). Overlap. J, 1(1), 1-2.\n"
+    )
+    a5, issues5 = _analyze(tmp_path, refs_ov, db_ov, quote_ov, use_fts=False)
+    assert len([i for i in issues5 if i.rule_id == "GROUND-003"]) == 1
+    assert a5.last_metrics["source_grounding_quote_verified"] == 0
+
+
+def test_quote_fragments_do_not_combine_across_different_pdfs(tmp_path: Path) -> None:
+    refs = tmp_path / "refs"
+    frag_a = "catalytic activity rises sharply"
+    frag_b = "thermal stability persists longer"
+    write_text_pdf(refs / "sari-2020.pdf", [[f"Study one found {frag_a} in reactor tests."]])
+    write_text_pdf(refs / "putra-2021.pdf", [[f"Study two found {frag_b} in field tests."]])
+    text = (
+        f'# Bab\n\nPenulis (2020; 2021) menulis "{frag_a} [...] {frag_b}" (Sari, 2020; Putra, 2021).\n\n'
+        "# Daftar Pustaka\n\n"
+        "Sari, D. (2020). Study one. J, 1(1), 1-2.\n\n"
+        "Putra, C. (2021). Study two. J, 1(1), 1-2.\n"
+    )
+    _a, issues = _analyze(tmp_path, refs, tmp_path / "cross.sqlite", text)
+    assert len([i for i in issues if i.rule_id == "GROUND-003"]) == 1
+
+
+# ---- Checkpoint 1A: NL-02 (present_lexical & hapus number_verified) --------------------------
+
+
+def test_number_present_lexical_metric_replaces_number_verified(tmp_path: Path) -> None:
+    refs = tmp_path / "refs"
+    write_text_pdf(
+        refs / "sari-2020.pdf",
+        [["Penelitian melibatkan 75 peserta dengan efisiensi 12%."]],
+    )
+    # N1 & N2 + multi-token kalimat dihitung 1 unit present_lexical
+    text = (
+        "# Bab\n\n"
+        "Efisiensi mencapai 75% (Sari, 2020).\n\n"
+        "Peserta berjumlah 75 orang dengan efisiensi 12% (Sari, 2020).\n\n"
+        "Efisiensi mencapai 87% (Sari, 2020).\n\n"
+        "Sumber tanpa PDF mencatat 99% (Zeta, 2019).\n\n"
+        "# Daftar Pustaka\n\n"
+        "Sari, D. (2020). Efisiensi. J, 1(1), 1-2.\n\n"
+        "Zeta, Z. (2019). Tanpa PDF. J, 1(1), 1-2.\n"
+    )
+    a, issues = _analyze(tmp_path, refs, tmp_path / "n12.sqlite", text)
+    num_issues = [i for i in issues if i.rule_id == "GROUND-004"]
+    assert len(num_issues) == 1
+    assert num_issues[0].severity is Severity.INFO
+    assert num_issues[0].evidence["numbers_missing"] == ["87%"]
+
+    m = a.last_metrics
+    assert "source_grounding_number_verified" not in m
+    assert "source_grounding_quote_verified" in m
+    assert m["source_grounding_number_present_lexical"] == 2
+    assert m["source_grounding_number_flagged"] == 1
+    assert m["source_grounding_number_checked"] == 3
+    assert m["source_grounding_number_skipped_unverifiable_source"] == 1
+    assert (
+        m["source_grounding_number_checked"]
+        == m["source_grounding_number_present_lexical"] + m["source_grounding_number_flagged"]
+    )
+
+    # Zero-issue case: kunci lama tetap tidak muncul
+    clean_text = (
+        "# Bab\n\nEfisiensi mencapai 75% (Sari, 2020).\n\n"
+        "# Daftar Pustaka\n\nSari, D. (2020). Efisiensi. J, 1(1), 1-2.\n"
+    )
+    a_zero, issues_zero = _analyze(tmp_path, refs, tmp_path / "nzero.sqlite", clean_text)
+    assert issues_zero == []
+    assert "source_grounding_number_verified" not in a_zero.last_metrics
+    assert a_zero.last_metrics["source_grounding_number_present_lexical"] == 1
+
+    # Dengan batas source_grounding_max_issues: hitungan sebelum pembatasan tampilan tetap konsisten
+    capped_text = (
+        "# Bab\n\n"
+        "Nilai 75% tercatat (Sari, 2020).\n\n"
+        "Nilai 81% tidak ada (Sari, 2020).\n\n"
+        "Nilai 82% tidak ada (Sari, 2020).\n\n"
+        "Nilai 83% tidak ada (Sari, 2020).\n\n"
+        "# Daftar Pustaka\n\nSari, D. (2020). Efisiensi. J, 1(1), 1-2.\n"
+    )
+    index = RefsIndex(tmp_path / "ncap.sqlite")
+    RefsIndexer(index).sync(refs)
+    p = tmp_path / "capped.md"
+    p.write_text(capped_text, encoding="utf-8")
+    doc = select_parser(p).parse(p, "id")
+    a_cap = SourceGroundingAnalyzer(index, RefsResolver(index, refs))
+    capped_issues = a_cap.analyze(doc, ProfileConfig(thresholds={"source_grounding_max_issues": 1}))
+    assert len(capped_issues) == 1
+    mc = a_cap.last_metrics
+    assert "source_grounding_number_verified" not in mc
+    assert mc["source_grounding_number_checked"] == (
+        mc["source_grounding_number_present_lexical"] + mc["source_grounding_number_flagged"]
+    )
+    assert mc["source_grounding_number_flagged"] == 3
+
+
+# ---- Checkpoint 1A: NL-03 (angka bertanda & rentang) -----------------------------------------
+
+
+def test_signed_numbers_variants_and_ranges() -> None:
+    # N3–N6
+    assert numeric_variants("-12.5") == numeric_variants("\u221212,5") == frozenset({"-12.5"})
+    assert numeric_variants("+12.5") == frozenset({"12.5"})
+    assert numeric_variants("+12.5") != numeric_variants("-12.5")
+    assert numeric_variants("-1.500") == frozenset({"-1500", "-1.5"})
+    assert all_numbers("rentang 10-12") == {"10", "12"}
+    assert "-12" not in all_numbers("rentang 10-12")
+
+    # N7–N9
+    mixed = "Pada tahun 2020, tanggal 2020-10-12, Tabel 12 menunjukkan \u221212.5 dan 12.5."
+    found = claim_numbers(mixed)
+    assert [n.raw for n in found] == ["\u221212.5", "12.5"]
+    assert found[0].variants == frozenset({"-12.5"})
+    assert found[1].variants == frozenset({"12.5"})
+    assert all_numbers("rentang 10-12 dan tanggal 2020-10-12") == {"10", "12", "2020"}
+    assert not any(v.startswith("-") for v in all_numbers("rentang 10-12 dan tanggal 2020-10-12"))
+
+
+def test_signed_numbers_fixture_against_fresh_and_legacy_chunks(tmp_path: Path) -> None:
+    fixture = Path(__file__).parent / "fixtures" / "grounding-signed.md"
+    doc = select_parser(fixture).parse(fixture, "id")
+
+    # (a) PDF segar ASCII berisi -12.5 dan rentang 10-12 (tanpa positif 12.5)
+    refs_fresh = tmp_path / "refs_fresh"
+    write_text_pdf(
+        refs_fresh / "sari-2020.pdf",
+        [["Delta temperature was -12.5 in range 10-12 under controlled trials."]],
+    )
+    idx_fresh = RefsIndex(tmp_path / "fresh.sqlite")
+    RefsIndexer(idx_fresh).sync(refs_fresh)
+    a_fresh = SourceGroundingAnalyzer(idx_fresh, RefsResolver(idx_fresh, refs_fresh))
+    issues_fresh = a_fresh.analyze(doc)
+    missing_fresh = [
+        item for i in issues_fresh if i.rule_id == "GROUND-004" for item in i.evidence["numbers_missing"]
+    ]
+    assert "+12.5" in missing_fresh or "12.5" in missing_fresh
+    assert "-12.5" not in missing_fresh
+    assert "\u221212,5" not in missing_fresh
+
+    # (b) Indeks lama berisi teks chunk dengan U+2212 langsung
+    idx_legacy = RefsIndex(tmp_path / "legacy.sqlite")
+    chunk_text = "Perubahan suhu tercatat \u221212,5 pada rentang 10-12."
+    idx_legacy.replace_document(
+        path="sari-2020.pdf",
+        sha256="legacy-signed-sha",
+        size=100,
+        mtime_ns=1,
+        page_count=1,
+        extractor="pdfplumber",
+        extractor_version="r0-legacy",
+        status="ok",
+        error=None,
+        chunks=[
+            ChunkRecord(
+                ord=0,
+                page_start=1,
+                page_end=1,
+                char_start=0,
+                char_end=len(chunk_text),
+                text=chunk_text,
+                text_norm=normalize_search_text(chunk_text),
+                token_count=len(search_tokens(chunk_text)),
+            )
+        ],
+    )
+    a_legacy = SourceGroundingAnalyzer(idx_legacy, RefsResolver(idx_legacy))
+    issues_legacy = a_legacy.analyze(doc)
+    missing_legacy = [
+        item
+        for i in issues_legacy
+        if i.rule_id == "GROUND-004"
+        for item in i.evidence["numbers_missing"]
+    ]
+    assert "-12.5" not in missing_legacy
+    assert "\u221212,5" not in missing_legacy
+    assert "12.5" in missing_legacy
+
+
+# ---- Checkpoint 1A: NL-06 (collision kunci & alias di SourceGroundingAnalyzer) ---------------
+
+
+def test_source_grounding_collision_and_order_independence(tmp_path: Path) -> None:
+    refs = tmp_path / "refs"
+    write_text_pdf(refs / "sari-2020.pdf", [["Nilai tercatat 12.5% pada uji eksperimen laboratorium."]])
+    write_text_pdf(refs / "bps-2020.pdf", [["Statistik nasional mencatat pertumbuhan sebesar 30%."]])
+    write_text_pdf(refs / "putra-2021.pdf", [["Laporan penelitian valid memuat angka sebesar 40%."]])
+    index = RefsIndex(tmp_path / "c.sqlite")
+    RefsIndexer(index).sync(refs)
+
+    # C1 & C2: dua entri Sari 2020 (urutan normal & dibalik) -> keduanya ambiguous
+    for entries in (
+        [
+            Citation(raw_text="Sari, A. (2020). Satu.", citation_key="sari2020", is_bibliography_entry=True),
+            Citation(raw_text="Sari, B. (2020). Dua.", citation_key="sari2020", is_bibliography_entry=True),
+        ],
+        [
+            Citation(raw_text="Sari, B. (2020). Dua.", citation_key="sari2020", is_bibliography_entry=True),
+            Citation(raw_text="Sari, A. (2020). Satu.", citation_key="sari2020", is_bibliography_entry=True),
+        ],
+    ):
+        p = Paragraph(index=0, text="Hasil sebesar 99% dilaporkan (Sari, 2020).", section="Bab")
+        doc = Document(
+            path=tmp_path / "c12.md",
+            paragraphs=[p],
+            sections=[Section(title="Bab", level=1, paragraphs=[p])],
+            in_text_citations=[
+                Citation(
+                    raw_text="(Sari, 2020)",
+                    citation_key="sari2020",
+                    location=SourceLocation(paragraph_index=0, char_offset=30),
+                )
+            ],
+            bibliography_entries=entries,
+        )
+        a = SourceGroundingAnalyzer(index, RefsResolver(index, refs))
+        issues = a.analyze(doc)
+        assert issues == []
+        assert a.last_metrics["source_grounding_sources_ambiguous"] == 1
+        assert a.last_metrics["source_grounding_sources_verifiable"] == 0
+
+    # C3: entri tunggal dengan alias (dan duplikasi kunci pada entri yang sama) -> tetap resolve
+    p3 = Paragraph(index=0, text="Hasil sebesar 99% dilaporkan (BPS, 2020).", section="Bab")
+    doc3 = Document(
+        path=tmp_path / "c3.md",
+        paragraphs=[p3],
+        sections=[Section(title="Bab", level=1, paragraphs=[p3])],
+        in_text_citations=[
+            Citation(
+                raw_text="(BPS, 2020)",
+                citation_key="bps2020",
+                location=SourceLocation(paragraph_index=0, char_offset=30),
+            )
+        ],
+        bibliography_entries=[
+            Citation(
+                raw_text="Badan Pusat Statistik [BPS]. (2020).",
+                citation_key="bps2020",
+                alias_keys=["bps2020"],
+                is_bibliography_entry=True,
+            )
+        ],
+    )
+    a3 = SourceGroundingAnalyzer(index, RefsResolver(index, refs))
+    issues3 = a3.analyze(doc3)
+    assert [i.rule_id for i in issues3] == ["GROUND-004"]
+    assert a3.last_metrics["source_grounding_sources_verifiable"] == 1
+
+    # C4: alias bentrok dua entri walau bps-2020.pdf cocok nama file + satu sumber valid lain
+    p4 = Paragraph(index=0, text="Hasil 99% menurut (BPS, 2020; Putra, 2021).", section="Bab")
+    doc4 = Document(
+        path=tmp_path / "c4.md",
+        paragraphs=[p4],
+        sections=[Section(title="Bab", level=1, paragraphs=[p4])],
+        in_text_citations=[
+            Citation(
+                raw_text="(BPS, 2020)",
+                citation_key="bps2020",
+                location=SourceLocation(paragraph_index=0, char_offset=20),
+            ),
+            Citation(
+                raw_text="(Putra, 2021)",
+                citation_key="putra2021",
+                location=SourceLocation(paragraph_index=0, char_offset=32),
+            ),
+        ],
+        bibliography_entries=[
+            Citation(
+                raw_text="Badan A [BPS]. (2020).",
+                citation_key="badana2020",
+                alias_keys=["bps2020"],
+                is_bibliography_entry=True,
+            ),
+            Citation(
+                raw_text="Badan B [BPS]. (2020).",
+                citation_key="badanb2020",
+                alias_keys=["bps2020"],
+                is_bibliography_entry=True,
+            ),
+            Citation(
+                raw_text="Putra, C. (2021).",
+                citation_key="putra2021",
+                is_bibliography_entry=True,
+            ),
+        ],
+    )
+    a4 = SourceGroundingAnalyzer(index, RefsResolver(index, refs))
+    issues4 = a4.analyze(doc4)
+    assert issues4 == []
+    assert a4.last_metrics["source_grounding_sources_ambiguous"] == 1
+    assert a4.last_metrics["source_grounding_sources_verifiable"] == 1
+    assert a4.last_metrics["source_grounding_number_skipped_partial_sources"] == 1
+
+
+def test_source_grounding_cache_isolated_between_documents(tmp_path: Path) -> None:
+    refs = tmp_path / "refs"
+    write_text_pdf(refs / "sari-2020.pdf", [["Nilai tercatat 12.5% pada uji."]])
+    index = RefsIndex(tmp_path / "iso.sqlite")
+    RefsIndexer(index).sync(refs)
+    analyzer = SourceGroundingAnalyzer(index, RefsResolver(index, refs))
+
+    p = Paragraph(index=0, text="Hasil sebesar 99% dilaporkan (Sari, 2020).", section="Bab")
+    cite = Citation(
+        raw_text="(Sari, 2020)",
+        citation_key="sari2020",
+        location=SourceLocation(paragraph_index=0, char_offset=30),
+    )
+    doc_amb = Document(
+        path=tmp_path / "amb.md",
+        paragraphs=[p],
+        sections=[Section(title="Bab", level=1, paragraphs=[p])],
+        in_text_citations=[cite],
+        bibliography_entries=[
+            Citation(raw_text="Sari A (2020).", citation_key="sari2020", is_bibliography_entry=True),
+            Citation(raw_text="Sari B (2020).", citation_key="sari2020", is_bibliography_entry=True),
+        ],
+    )
+    doc_ok = Document(
+        path=tmp_path / "ok.md",
+        paragraphs=[p],
+        sections=[Section(title="Bab", level=1, paragraphs=[p])],
+        in_text_citations=[cite],
+        bibliography_entries=[
+            Citation(raw_text="Sari A (2020).", citation_key="sari2020", is_bibliography_entry=True),
+        ],
+    )
+    assert analyzer.analyze(doc_amb) == []
+    assert analyzer.last_metrics["source_grounding_sources_ambiguous"] == 1
+
+    issues_ok = analyzer.analyze(doc_ok)
+    assert [i.rule_id for i in issues_ok] == ["GROUND-004"]
+    assert analyzer.last_metrics["source_grounding_sources_verifiable"] == 1

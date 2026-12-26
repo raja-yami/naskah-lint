@@ -276,6 +276,102 @@ def test_build_source_map_categories(tmp_path: Path) -> None:
     assert source_map["budi2019"].doc_id is None
 
 
+def test_build_source_map_handles_collisions_deterministically(tmp_path: Path) -> None:
+    refs = tmp_path / "refs"
+    write_text_pdf(refs / "sari-2020.pdf", [["Heterogeneous Catalysis Study."]])
+    write_text_pdf(refs / "bps-2020.pdf", [["Statistik Nasional 2020."]])
+    write_text_pdf(refs / "putra-2021.pdf", [["Valid study content here."]])
+    index = RefsIndex(tmp_path / "refs_col.sqlite")
+    RefsIndexer(index).sync(refs)
+    resolver = RefsResolver(index, refs)
+
+    called_keys: list[str | None] = []
+    orig_resolve = resolver.resolve
+    orig_resolve_key = resolver.resolve_key
+
+    def spy_resolve(entry: Citation):  # type: ignore[no-untyped-def]
+        called_keys.append(entry.citation_key)
+        return orig_resolve(entry)
+
+    def spy_resolve_key(key: str):  # type: ignore[no-untyped-def]
+        called_keys.append(key)
+        return orig_resolve_key(key)
+
+    resolver.resolve = spy_resolve  # type: ignore[method-assign]
+    resolver.resolve_key = spy_resolve_key  # type: ignore[method-assign]
+
+    # C1 & C2: dua entri Sari 2020 dalam urutan normal & dibalik -> ambiguous tanpa panggil resolver
+    for entries in (
+        [
+            Citation(raw_text="Sari A (2020).", citation_key="sari2020", is_bibliography_entry=True),
+            Citation(raw_text="Sari B (2020).", citation_key="sari2020", is_bibliography_entry=True),
+        ],
+        [
+            Citation(raw_text="Sari B (2020).", citation_key="sari2020", is_bibliography_entry=True),
+            Citation(raw_text="Sari A (2020).", citation_key="sari2020", is_bibliography_entry=True),
+        ],
+    ):
+        called_keys.clear()
+        doc = Document(
+            path=tmp_path / "c12.md",
+            in_text_citations=[Citation(raw_text="(Sari, 2020)", citation_key="sari2020")],
+            bibliography_entries=entries,
+        )
+        smap = build_source_map(doc, resolver)
+        assert smap["sari2020"] == SourceRef(doc_id=None, category="ambiguous")
+        assert called_keys == []
+
+    # C3: entri tunggal dengan alias (termasuk duplikasi di entri yang sama) -> tetap resolve
+    called_keys.clear()
+    doc3 = Document(
+        path=tmp_path / "c3.md",
+        in_text_citations=[Citation(raw_text="(BPS, 2020)", citation_key="bps2020")],
+        bibliography_entries=[
+            Citation(
+                raw_text="BPS (2020).",
+                citation_key="bps2020",
+                alias_keys=["bps2020"],
+                is_bibliography_entry=True,
+            )
+        ],
+    )
+    smap3 = build_source_map(doc3, resolver)
+    assert smap3["bps2020"].category == "ok" and smap3["bps2020"].doc_id is not None
+
+    # C4: alias bentrok dua entri walau bps-2020.pdf cocok nama file + satu sumber valid lain
+    called_keys.clear()
+    doc4 = Document(
+        path=tmp_path / "c4.md",
+        in_text_citations=[
+            Citation(raw_text="(BPS, 2020)", citation_key="bps2020"),
+            Citation(raw_text="(Putra, 2021)", citation_key="putra2021"),
+        ],
+        bibliography_entries=[
+            Citation(
+                raw_text="Badan A [BPS] (2020).",
+                citation_key="badana2020",
+                alias_keys=["bps2020"],
+                is_bibliography_entry=True,
+            ),
+            Citation(
+                raw_text="Badan B [BPS] (2020).",
+                citation_key="badanb2020",
+                alias_keys=["bps2020"],
+                is_bibliography_entry=True,
+            ),
+            Citation(
+                raw_text="Putra C (2021).",
+                citation_key="putra2021",
+                is_bibliography_entry=True,
+            ),
+        ],
+    )
+    smap4 = build_source_map(doc4, resolver)
+    assert smap4["bps2020"] == SourceRef(doc_id=None, category="ambiguous")
+    assert smap4["putra2021"].category == "ok" and smap4["putra2021"].doc_id is not None
+    assert called_keys == ["putra2021"]
+
+
 # ---- batas impor ------------------------------------------------------------------------------
 
 

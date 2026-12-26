@@ -83,6 +83,38 @@ class TerminalReporter:
                 f"\nVariasi panjang kalimat: rata-rata {stats['mean_words']} kata, simpangan baku "
                 f"{stats['std_words']} ({stats['sentences']} kalimat)"
             )
+        docx_tables = report.metrics.get("docx_tables")
+        if isinstance(docx_tables, dict):
+            total = int(docx_tables.get("total", 0))
+            complete = int(docx_tables.get("complete", 0))
+            partial = int(docx_tables.get("partial", 0))
+            failed = int(docx_tables.get("failed", 0))
+            table_line = (
+                f"Tabel DOCX: {complete} dari {total} terbaca lengkap, "
+                f"{partial} parsial, {failed} gagal"
+            )
+            attention = [
+                item
+                for item in docx_tables.get("attention", [])
+                if isinstance(item, dict) and "ordinal" in item
+            ]
+            if attention:
+                items = ", ".join(
+                    f"#{int(item['ordinal'])} ({item.get('reason') or 'periksa'})"
+                    for item in attention
+                )
+                table_line += f"; perlu pemeriksaan manual: tabel {items}"
+            lines.append(escape(table_line))
+        if "source_grounding_number_present_lexical" in report.metrics:
+            present = int(report.metrics.get("source_grounding_number_present_lexical", 0))
+            checked = int(report.metrics.get("source_grounding_number_checked", 0))
+            flagged = int(report.metrics.get("source_grounding_number_flagged", 0))
+            lines.append(
+                escape(
+                    f"Angka ditemukan secara leksikal: {present} dari {checked} unit "
+                    f"({flagged} ditandai; tidak menilai variabel, satuan, atau makna)"
+                )
+            )
         return Panel("\n".join(lines), title=f"naskah-lint v{report.tool_version}", expand=False)
 
     def _issue_table(self, report: AuditReport) -> Table:

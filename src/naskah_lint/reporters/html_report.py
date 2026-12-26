@@ -82,6 +82,40 @@ class HtmlReporter:
                 f"{stats['mean_words']} kata, simpangan baku {stats['std_words']} "
                 f"({stats['sentences']} kalimat)</dd>"
             )
+        docx_tables_row = ""
+        docx_tables = report.metrics.get("docx_tables")
+        if isinstance(docx_tables, dict):
+            total = int(docx_tables.get("total", 0))
+            complete = int(docx_tables.get("complete", 0))
+            partial = int(docx_tables.get("partial", 0))
+            failed = int(docx_tables.get("failed", 0))
+            table_text = (
+                f"{complete} dari {total} terbaca lengkap, {partial} parsial, {failed} gagal"
+            )
+            attention = [
+                item
+                for item in docx_tables.get("attention", [])
+                if isinstance(item, dict) and "ordinal" in item
+            ]
+            if attention:
+                items = ", ".join(
+                    f"#{int(item['ordinal'])} ({item.get('reason') or 'periksa'})"
+                    for item in attention
+                )
+                table_text += f"; perlu pemeriksaan manual: tabel {items}"
+            docx_tables_row = f"<dt>Tabel DOCX</dt><dd>{escape(table_text)}</dd>"
+        lexical_numbers_row = ""
+        if "source_grounding_number_present_lexical" in report.metrics:
+            present = int(report.metrics.get("source_grounding_number_present_lexical", 0))
+            checked = int(report.metrics.get("source_grounding_number_checked", 0))
+            flagged = int(report.metrics.get("source_grounding_number_flagged", 0))
+            lexical_text = (
+                f"{present} dari {checked} unit ({flagged} ditandai; tidak menilai variabel, "
+                "satuan, atau makna)"
+            )
+            lexical_numbers_row = (
+                f"<dt>Angka ditemukan secara leksikal</dt><dd>{escape(lexical_text)}</dd>"
+            )
         categories = ", ".join(
             f"{escape(CATEGORY_LABEL.get(name, name))}: {count}"
             for name, count in s.by_category.items()
@@ -119,6 +153,8 @@ class HtmlReporter:
 <dt>Isi naskah</dt><dd>{s.word_count} kata, {s.paragraph_count} paragraf, {s.citation_count} sitasi di teks, {s.bibliography_count} entri pustaka</dd>
 {f"<dt>Per kategori</dt><dd>{categories}</dd>" if categories else ""}
 {stats_row}
+{docx_tables_row}
+{lexical_numbers_row}
 <dt>Dibuat</dt><dd>{escape(report.generated_at.strftime("%Y-%m-%d %H:%M UTC"))} oleh naskah-lint v{escape(report.tool_version)}</dd>
 </dl>
 </section>

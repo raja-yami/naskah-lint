@@ -13,7 +13,17 @@ from naskah_lint.parsers.citation_extractor import CitationExtractor, find_bibli
 
 PREAMBLE_TITLE = "(Pembuka)"
 
-BlockKind = Literal["heading", "paragraph", "quote", "equation"]
+BlockKind = Literal["heading", "paragraph", "quote", "equation", "table"]
+TableStatus = Literal["complete", "partial", "failed"]
+
+
+@dataclass(frozen=True)
+class TablePayload:
+    """Extracted structural payload for a body table (never mixed into prose)."""
+
+    rows: list[list[str | None]] = field(default_factory=list)
+    status: TableStatus = "complete"
+    reason: str | None = None
 
 
 @dataclass
@@ -28,6 +38,7 @@ class Block:
     footnote_refs: int = 0  # jumlah penanda catatan kaki/akhir di blok ini
     # isi catatan yang terbaca, menurut urutan rujukan di blok ini
     footnote_notes: list[str] = field(default_factory=list)
+    table: TablePayload | None = None
 
 
 class BaseParser(ABC):
@@ -63,6 +74,7 @@ def assemble_document(
     paragraphs: list[Paragraph] = []
     sections: list[Section] = []
     equations: list[dict[str, Any]] = []
+    tables: list[dict[str, Any]] = []
     heading_levels: dict[int, int] = {}
     paragraph_lines: dict[int, int] = {}
     footnote_paragraphs: list[int] = []
@@ -71,6 +83,18 @@ def assemble_document(
     section_title: str | None = None
 
     for block in blocks:
+        if block.kind == "table":
+            payload = block.table or TablePayload()
+            tables.append(
+                {
+                    "ordinal": len(tables) + 1,
+                    "after_paragraph": len(paragraphs) - 1,
+                    "rows": [list(row) for row in payload.rows],
+                    "status": payload.status,
+                    "reason": payload.reason,
+                }
+            )
+            continue
         text = block.text.strip()
         if not text:
             continue
@@ -125,6 +149,7 @@ def assemble_document(
             "bibliography_heading_index": marker,
             "bibliography_paragraph_indices": sorted(bib_indices),
             "equations": equations,
+            "tables": tables,
             "footnote_paragraphs": footnote_paragraphs,
             # True bila ISI catatan kaki/akhir terbaca (DOCX, Markdown); sitasi di dalamnya
             # dihitung sebagai sitasi di paragraf perujuk. PDF tidak pernah terbaca.
