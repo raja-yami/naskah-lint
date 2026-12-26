@@ -313,6 +313,18 @@ def _validate(raw: bytes, audit: dict[str, Any], packets: list[dict[str, Any]]) 
         _require(warning["location_id"] in locations or warning["location_id"] in seen)
 
 
+def validate_destination(dest: Path) -> None:
+    """Izinkan hanya tujuan baru atau direktori kosong tanpa tautan."""
+    if dest.is_symlink() or getattr(dest, "is_junction", lambda: False)():
+        raise ValueError("Tujuan handoff tidak boleh berupa tautan.")
+    if not dest.exists():
+        return
+    if not dest.is_dir():
+        raise ValueError("Tujuan handoff sudah ada dan bukan direktori.")
+    if any(dest.iterdir()):
+        raise ValueError("Tujuan handoff sudah ada dan tidak kosong.")
+
+
 def _publish(dest: Path, text: str, audit: dict[str, Any], packets: list[dict[str, Any]]) -> None:
     files = {
         "manuscript.md": text,
@@ -343,9 +355,18 @@ def _publish(dest: Path, text: str, audit: dict[str, Any], packets: list[dict[st
                 for line in (stage / "claim-packets.jsonl").read_bytes().splitlines()
             ],
         )
-        if dest.exists() or dest.is_symlink():
-            raise ValueError("Tujuan handoff sudah ada.")
-        stage.rename(dest)
+        validate_destination(dest)
+        try:
+            stage.rename(dest)
+        except FileExistsError:
+            # Windows tidak bisa mengganti direktori kosong lewat rename.
+            validate_destination(dest)
+            dest.rmdir()
+            try:
+                stage.rename(dest)
+            except OSError:
+                dest.mkdir(exist_ok=True)
+                raise
     except BaseException:
         shutil.rmtree(stage)
         raise

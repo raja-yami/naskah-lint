@@ -37,7 +37,7 @@ Naskah (.md / .docx / .pdf) + rules/*.yaml    (.tex dan ./refs/*.pdf: roadmap)
 
 Reporter `reporters/handoff.py` membangun blok dan offset byte UTF-8 bersamaan. `build_source_map()` dan `analyze_claims()` memakai profil aktif. Batas ekspor nol melewati pemeringkatan setelah filter. Klaim terpilih dan klaim tanpa sumber digabung menurut posisi. `LexicalRetriever` tanpa penerjemah mengambil bukti per dokumen unik per klaim. ID sumber hanya berlaku dalam paket.
 
-Metadata disusun dari field yang diizinkan. Pemeriksaan path pada teks sumber terpisah dari pemeriksaan metadata. Ketiga berkas ditulis dengan newline LF di direktori sementara sejajar, dibaca ulang dan divalidasi sebelum direktori dipindahkan ke tujuan baru.
+Metadata disusun dari field yang diizinkan. Pemeriksaan path pada teks sumber terpisah dari pemeriksaan metadata. Ketiga berkas ditulis dengan newline LF di direktori sementara sejajar, dibaca ulang dan divalidasi sebelum direktori dipindahkan ke tujuan baru atau kosong. Pipeline memeriksa tujuan sebelum audit dan reporter memeriksanya kembali sebelum publikasi.
 
 ## Status modul (paket 0.4.0)
 

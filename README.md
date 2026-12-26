@@ -296,7 +296,7 @@ naskah-lint check draft.docx --refs-dir refs --index-db index.db --export-handof
 naskah-lint check draft.docx --refs-dir refs --index-db index.db --export-handoff semua --max-claims 0 --strict-privacy
 ```
 
-Gunakan direktori tujuan **baru**. Ekspor berjalan offline dan menolak `--online` serta `--semantic`. Simpan laporan HTML/JSON, cache, dan indeks di luar tujuan. Tanpa `--refs-dir`, klaim yang lolos filter tetap dicatat tanpa bukti. Jika ada referensi, ekspor membaca ulang PDF satu kali untuk menghindari penggunaan indeks folder lain.
+Gunakan direktori tujuan **baru atau kosong**. File tersembunyi seperti `.keep` dan subfolder kosong juga dihitung sebagai isi. Ekspor berjalan offline dan menolak `--online` serta `--semantic`. Simpan laporan HTML/JSON, cache, dan indeks di luar tujuan. Tanpa `--refs-dir`, klaim yang lolos filter tetap dicatat tanpa bukti. Jika ada referensi, ekspor membaca ulang PDF satu kali untuk menghindari penggunaan indeks folder lain.
 
 Paket berisi tepat tiga file UTF-8 tanpa BOM dengan akhir baris LF.
 

@@ -158,7 +158,7 @@ def check(
         "--export-handoff",
         rich_help_panel="Ekspor offline",
         metavar="DIR",
-        help="Ekspor tiga berkas handoff v1 ke direktori baru, hanya offline.",
+        help="Ekspor tiga berkas handoff v1 ke direktori baru atau kosong, hanya offline.",
     ),
     max_claims: int = typer.Option(
         40,

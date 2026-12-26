@@ -344,3 +344,89 @@ def test_h6_negative_limit(tmp_path: Path) -> None:
     )
     assert result.exit_code == 2
     assert not (tmp_path / "out").exists() and not list(tmp_path.glob(".out-*"))
+
+
+@pytest.mark.parametrize("precreate", [False, True])
+def test_handoff_destination_success(tmp_path: Path, precreate: bool) -> None:
+    handoff_case(tmp_path)
+    if precreate:
+        (tmp_path / "out").mkdir()
+    audit, packets = export(tmp_path)
+    assert audit["schema_version"] == 1
+    assert len(packets) == 1
+
+
+@pytest.mark.parametrize("entry", ["report.txt", ".keep", "subdir"])
+def test_handoff_destination_not_empty(tmp_path: Path, entry: str) -> None:
+    handoff_case(tmp_path)
+    dest = tmp_path / "out"
+    dest.mkdir()
+    item = dest / entry
+    if entry == "subdir":
+        item.mkdir()
+    else:
+        item.write_bytes(b"original")
+    with pytest.raises(ValueError, match="tidak kosong"):
+        export(tmp_path)
+    assert list(dest.iterdir()) == [item]
+    if entry == "subdir":
+        assert list(item.iterdir()) == []
+    else:
+        assert item.read_bytes() == b"original"
+
+
+def test_handoff_destination_file(tmp_path: Path) -> None:
+    handoff_case(tmp_path)
+    dest = tmp_path / "out"
+    dest.write_bytes(b"original")
+    with pytest.raises(ValueError, match="bukan direktori"):
+        export(tmp_path)
+    assert dest.read_bytes() == b"original"
+
+
+def test_handoff_destination_changes_during_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    handoff_case(tmp_path)
+    dest = tmp_path / "out"
+    dest.mkdir()
+    original = Path.write_text
+
+    def write(path, *args, **kwargs):
+        if path.name == "claim-packets.jsonl":
+            (dest / ".keep").write_bytes(b"original")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", write)
+    with pytest.raises(ValueError, match="tidak kosong"):
+        export(tmp_path)
+    assert list(dest.iterdir()) == [dest / ".keep"]
+    assert (dest / ".keep").read_bytes() == b"original"
+    assert not list(tmp_path.glob(".out-*"))
+
+
+@pytest.mark.parametrize("fail_retry", [False, True])
+def test_handoff_destination_windows_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_retry: bool
+) -> None:
+    handoff_case(tmp_path)
+    dest = tmp_path / "out"
+    dest.mkdir()
+    original = Path.rename
+
+    def rename(path, target):
+        if target == dest:
+            if dest.exists():
+                raise FileExistsError
+            if fail_retry:
+                raise OSError("rename failed")
+        return original(path, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    if fail_retry:
+        with pytest.raises(ValueError, match="Gagal menulis"):
+            export(tmp_path)
+        assert list(dest.iterdir()) == []
+    else:
+        export(tmp_path)
+    assert not list(tmp_path.glob(".out-*"))

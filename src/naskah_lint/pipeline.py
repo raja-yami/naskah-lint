@@ -105,8 +105,9 @@ def run_check(
     if export_handoff is not None:
         if online or export_max_claims < 0:
             raise ValueError("Ekspor harus offline dengan batas nonnegatif.")
-        if export_handoff.exists() or export_handoff.is_symlink():
-            raise ValueError("Tujuan handoff sudah ada.")
+        from naskah_lint.reporters.handoff import validate_destination
+
+        validate_destination(export_handoff)
         if any(
             db.resolve().is_relative_to(export_handoff.resolve())
             for db in (cache_db, refs_index_db)
