@@ -428,6 +428,7 @@ def test_docx_detects_footnote_and_endnote_references(tmp_path: Path) -> None:
     docx.save(str(path))
 
     doc = DocxParser().parse(path)
+    assert doc.metadata["tables"] == []
     assert doc.metadata["footnote_paragraphs"] == [2, 3]
     assert doc.metadata["footnote_detection"] == "reliable"
     assert any("catatan kaki" in w for w in doc.metadata["parse_warnings"])

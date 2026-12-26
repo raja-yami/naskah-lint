@@ -132,3 +132,13 @@ def cited_sentences(document: Document, *, footnote_fallback: bool = False) -> l
                 )
             )
     return result
+
+
+def bibliography_indices(document: Document) -> dict[str, list[int]]:
+    """Petakan setiap kunci dan alias ke indeks entri unik sesuai urutan pustaka."""
+    indices: dict[str, list[int]] = {}
+    for index, entry in enumerate(document.bibliography_entries):
+        for key in dict.fromkeys((entry.citation_key, *entry.alias_keys)):
+            if key:
+                indices.setdefault(key, []).append(index)
+    return indices

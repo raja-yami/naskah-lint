@@ -16,8 +16,8 @@ Kutipan dicocokkan pada teks yang dinormalisasi (huruf kecil, tanpa aksen, tanpa
 spasi), sehingga pemenggalan kata lintas baris, variasi tanda kutip/apostrof, ligatur, dan spasi
 berlebih tidak menggagalkan kecocokan. Potongan indeks yang saling tumpang-tindih digabung
 kembali lewat posisi karakternya, sehingga kutipan yang melintasi batas potongan tetap ketemu.
-Elipsis (``...``, ``â€¦``) dan sisipan ``[...]`` memecah kutipan menjadi bagian yang dicocokkan
-sendiri-sendiri. Kutipan yang bahasanya berbeda dari PDF sumber (terjemahan) dilewati.
+Elipsis (``...``, ``…``) dan sisipan ``[...]`` memecah kutipan menjadi bagian yang dicocokkan
+berurutan dalam satu sumber. Kutipan yang bahasanya berbeda dari PDF sumber (terjemahan) dilewati.
 
 Angka dinormalisasi lintas format (``12,5%`` = ``12.5%``; ``1.500`` = ``1,500`` = 1500; bentuk
 ambigu seperti ``1.500`` juga dicoba sebagai 1,5) dan dicari di seluruh potongan dokumen sumber,
@@ -37,7 +37,7 @@ from typing import Any
 
 from rapidfuzz import fuzz
 
-from naskah_lint.analyzers._common import paragraph_location
+from naskah_lint.analyzers._common import bibliography_indices, paragraph_location
 from naskah_lint.config import ProfileConfig
 from naskah_lint.langdetect import AUTO, detect_language
 from naskah_lint.models.schemas import (
@@ -81,7 +81,7 @@ _COUNTER_KEYS = (
     "quote_skipped_partial_sources",
     "quotes_without_citation",
     "number_checked",
-    "number_verified",
+    "number_present_lexical",
     "number_flagged",
     "number_skipped_unverifiable_source",
     "number_skipped_partial_sources",
@@ -110,7 +110,7 @@ _UNITS = (
     r"juta|miliar|triliun|ribu|million|billion|thousand|rupiah|usd"
 )
 _NUMBER = re.compile(
-    r"(?<![\w.,])(?P<num>\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?)"
+    r"(?<![\w.,])(?P<num>[-−+]?(?:\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?))"
     rf"(?P<unit>\s?(?:{_UNITS}))?(?!\w)",
     re.IGNORECASE,
 )
@@ -138,6 +138,12 @@ def numeric_variants(raw: str) -> frozenset[str]:
     ``12,5`` dan ``12.5`` menjadi ``{"12.5"}``; ``1.500`` dan ``1,500`` menjadi
     ``{"1500", "1.5"}`` (ribuan atau desimal; keduanya sah); ``1.234.567`` menjadi ``{"1234567"}``.
     """
+    sign = "-" if raw.startswith(("-", "−")) else ""
+    magnitude = raw[1:] if raw.startswith(("-", "−", "+")) else raw
+    return frozenset(sign + value for value in _magnitudes(magnitude))
+
+
+def _magnitudes(raw: str) -> frozenset[str]:
     mixed = _GROUPED_DECIMAL.fullmatch(raw)
     if mixed and raw[len(mixed.group("int"))] not in set(mixed.group("int")):
         whole = re.sub(r"[.,]", "", mixed.group("int"))
@@ -184,13 +190,14 @@ def claim_numbers(sentence: str) -> list[ClaimNumber]:
     for match in _NUMBER.finditer(cleaned):
         raw = match.group("num")
         has_unit = bool(match.group("unit"))
-        plain_int = raw.isdigit()
-        if plain_int and not has_unit and (_YEAR.fullmatch(raw) or int(raw) < 10):
+        magnitude = raw.lstrip("−+-")
+        plain_int = magnitude.isdigit()
+        if plain_int and not has_unit and (_YEAR.fullmatch(magnitude) or int(magnitude) < 10):
             continue
         variants = numeric_variants(raw)
-        if not variants or raw in seen:
+        if not variants or raw.replace("−", "-") in seen:
             continue
-        seen.add(raw)
+        seen.add(raw.replace("−", "-"))
         shown = (raw + (match.group("unit") or "")).strip()
         result.append(ClaimNumber(shown, variants))
     return result
@@ -232,6 +239,7 @@ class _Unit:
 class _Outcome:
     issue: Issue | None = None
     verified: bool = False
+    present_lexical: bool = False
     skipped: str | None = None
 
 
@@ -287,7 +295,7 @@ class SourceGroundingAnalyzer:
         self.last_metrics: dict[str, Any] = {}
         self._docs: dict[int, _DocData] = {}
         self._resolutions: dict[str, Resolution] = {}
-        self._entries: dict[str, Citation] = {}
+        self._entries: dict[str, list[int]] = {}
         self._document: Document = Document(path=Path("."))
         self._min_words = DEFAULT_MIN_QUOTE_WORDS
         self._fuzzy = DEFAULT_FUZZY_RATIO
@@ -340,10 +348,8 @@ class SourceGroundingAnalyzer:
 
     def _prepare_sources(self, document: Document, stats: _Stats) -> None:
         """Petakan semua kunci sitasi naskah dan catat yang tidak bisa diverifikasi."""
-        for entry in document.bibliography_entries:
-            for key in (entry.citation_key, *entry.alias_keys):
-                if key:
-                    self._entries.setdefault(key, entry)
+        self._entries = bibliography_indices(document)
+        self._resolutions.clear()
         keys = sorted({c.citation_key for c in document.in_text_citations if c.citation_key})
         unverifiable: dict[str, list[str]] = {}
         for key in keys:
@@ -359,7 +365,7 @@ class SourceGroundingAnalyzer:
         if not unverifiable:
             return
         labels = {
-            "ambiguous": "ambiguous (lebih dari satu PDF cocok)",
+            "ambiguous": "ambiguous (lebih dari satu entri atau PDF cocok)",
             "unmatched": "unmatched (tidak ada PDF yang cocok)",
             "missing_file": "missing_file (berkas di index.yaml tidak ada)",
             "no_text": "no_text (PDF pindai, tanpa lapisan teks)",
@@ -384,8 +390,13 @@ class SourceGroundingAnalyzer:
     def _resolve(self, key: str) -> Resolution:
         cached = self._resolutions.get(key)
         if cached is None:
-            entry = self._entries.get(key)
-            cached = self.resolver.resolve(entry) if entry else self.resolver.resolve_key(key)
+            indices = self._entries.get(key, [])
+            if len(indices) > 1:
+                cached = Resolution(key=key, status="ambiguous")
+            elif indices:
+                cached = self.resolver.resolve(self._document.bibliography_entries[indices[0]])
+            else:
+                cached = self.resolver.resolve_key(key)
             self._resolutions[key] = cached
         return cached
 
@@ -558,7 +569,9 @@ class SourceGroundingAnalyzer:
             return
         stats.counters[f"{kind}_checked"] += 1
         if outcome.verified:
-            stats.counters[f"{kind}_verified"] += 1
+            stats.counters["quote_verified"] += 1
+        if outcome.present_lexical:
+            stats.counters["number_present_lexical"] += 1
         if outcome.issue is not None:
             stats.counters[f"{kind}_flagged"] += 1
 
@@ -594,9 +607,12 @@ class SourceGroundingAnalyzer:
     def _quote_similarity(self, fragments: list[str], data: _DocData) -> float:
         """1.0 bila semua bagian kutipan ada persis; selain itu skor kemiripan bagian terburuk."""
         worst = 1.0
+        cursor = 0
         for fragment in fragments:
             needle = squash(fragment)
-            if not needle or needle in data.squashed:
+            position = data.squashed.find(needle, cursor)
+            if position >= 0:
+                cursor = position + len(needle)
                 continue
             ratio = fuzz.partial_ratio(needle, data.squashed, score_cutoff=_FUZZY_CUTOFF) / 100
             worst = min(worst, min(ratio, 0.99))
@@ -674,7 +690,7 @@ class SourceGroundingAnalyzer:
             return _Outcome(skipped="unverifiable_source")
         missing = [n for n in numbers if not any(n.variants & d.all_numbers for d in datas)]
         if not missing:
-            return _Outcome(verified=True)
+            return _Outcome(present_lexical=True)
         if unverifiable:
             return _Outcome(skipped="partial_sources")
         return _Outcome(issue=self._number_issue(unit, numbers, missing, verifiable, datas))

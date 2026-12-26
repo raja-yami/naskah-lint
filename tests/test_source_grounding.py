@@ -399,3 +399,71 @@ def test_cli_check_with_refs_dir_writes_json_and_help_is_honest(
 
     missing = runner.invoke(app, ["check", str(doc), "--refs-dir", str(tmp_path / "tidak_ada")])
     assert missing.exit_code == 1 and "tidak ditemukan" in missing.output
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0), (0, 0)])
+def test_fragment_order(tmp_path: Path, corpus: tuple[Path, Path], order: tuple[int, int]) -> None:
+    parts = ["reaction rate increases markedly", "elevated temperature in heterogeneous catalysis"]
+    quote = " ... ".join(parts[i] for i in order)
+    analyzer, issues = _analyze(tmp_path, *corpus, f'Sari (2020) menulis "{quote}".')
+    exact = order == (0, 1)
+    assert analyzer.last_metrics["source_grounding_quote_verified"] == int(exact)
+    assert [i.rule_id for i in issues] == ([] if exact else ["GROUND-003"])
+
+
+def test_lexical_presence(tmp_path: Path) -> None:
+    refs = tmp_path / "refs"
+    write_text_pdf(
+        refs / "sari-2020.pdf", [[FILLER, "We had 75 participants and efficiency was 12%."]]
+    )
+    analyzer, issues = _analyze(
+        tmp_path,
+        refs,
+        tmp_path / "db",
+        "Efisiensi mencapai 75% (Sari, 2020).\n\nEfisiensi mencapai 87% (Sari, 2020).",
+    )
+    assert [i.rule_id for i in issues] == ["GROUND-004"]
+    metrics = analyzer.last_metrics
+    assert metrics["source_grounding_number_present_lexical"] == 1
+    assert metrics["source_grounding_number_checked"] == 2
+    assert metrics["source_grounding_number_flagged"] == 1
+
+
+def test_signed_values() -> None:
+    negative, equivalent, positive, low, high = claim_numbers("-12.5 −12,5 +12.5 10-12")
+    assert negative.raw == "-12.5" and equivalent.raw == "−12,5"
+    assert negative.variants == equivalent.variants == {"-12.5"}
+    assert positive.variants == {"12.5"}
+    assert (low.raw, high.raw) == ("10", "12")
+    assert numeric_variants("−1.500") == {"-1500", "-1.5"}
+
+
+def test_signed_cached_chunks(tmp_path: Path) -> None:
+    refs = tmp_path / "refs"
+    write_text_pdf(refs / "sari-2020.pdf", [[FILLER, "The change was -12.5 percent."]])
+    for value, expected in [("−12,5", []), ("+12.5", ["GROUND-004"])]:
+        _, issues = _analyze(
+            tmp_path, refs, tmp_path / "db", f"Perubahan mencapai {value}% (Sari, 2020)."
+        )
+        assert [i.rule_id for i in issues] == expected
+
+
+@pytest.mark.parametrize("value", ["12,5", "99,7"])
+def test_number_json_metrics(tmp_path: Path, corpus: tuple[Path, Path], value: str) -> None:
+    refs, db = corpus
+    path = tmp_path / "draft.md"
+    path.write_text(
+        f"Konversi mencapai {value}% (Sari, 2020).\n\n# Daftar Pustaka\n\n"
+        "Sari, D. (2020). Heterogeneous Catalysis Study. Jurnal A.\n",
+        encoding="utf-8",
+    )
+    _, report = run_check(path, "makalah", refs_dir=refs, refs_index_db=db)
+    metrics = json.loads(report.model_dump_json())["metrics"]
+    prefix = "source_grounding_number_"
+    assert prefix + "verified" not in metrics
+    assert metrics[prefix + "present_lexical"] == int(value == "12,5")
+    assert (
+        metrics[prefix + "checked"]
+        == metrics[prefix + "present_lexical"] + metrics[prefix + "flagged"]
+        == 1
+    )

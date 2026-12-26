@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -61,6 +62,12 @@ def select_parser(path: Path) -> BaseParser:
     )
 
 
+@dataclass
+class _ExportContext:
+    index: RefsIndex | None = None
+    resolver: RefsResolver | None = None
+
+
 def run_check(
     path: Path,
     profile: str = "skripsi",
@@ -74,6 +81,9 @@ def run_check(
     refs_dir: Path | None = None,
     refs_index_db: Path = DEFAULT_REFS_INDEX_PATH,
     on_refs_progress: ProgressCallback | None = None,
+    export_handoff: Path | None = None,
+    export_max_claims: int = 40,
+    strict_privacy: bool = False,
 ) -> tuple[Document, AuditReport]:
     """Parse `path` and run all implemented analyzers for the given profile.
 
@@ -91,6 +101,17 @@ def run_check(
     run ini saja; berkas YAML profil tidak diubah. Tanpa ``online`` hanya abstrak yang sudah
     ada di cache lokal yang dipakai, dan tidak ada permintaan jaringan.
     """
+    export = _ExportContext() if export_handoff is not None else None
+    if export_handoff is not None:
+        if online or export_max_claims < 0:
+            raise ValueError("Ekspor harus offline dengan batas nonnegatif.")
+        if export_handoff.exists() or export_handoff.is_symlink():
+            raise ValueError("Tujuan handoff sudah ada.")
+        if any(
+            db.resolve().is_relative_to(export_handoff.resolve())
+            for db in (cache_db, refs_index_db)
+        ):
+            raise ValueError("Cache dan indeks harus di luar paket.")
     rules = resolve_rules_dir(rules_dir)
     config = load_profile(profile, rules)
     document = select_parser(path).parse(path, language)
@@ -191,6 +212,7 @@ def run_check(
                 notes,
                 metrics,
                 on_progress=on_refs_progress,
+                export=export,
             )
         )
 
@@ -211,6 +233,23 @@ def run_check(
         metrics=metrics,
     )
     report.recompute_summary(document)
+    if export_handoff is not None and export is not None:
+        from naskah_lint.reporters.handoff import write_handoff
+
+        try:
+            write_handoff(
+                export_handoff,
+                document,
+                report,
+                config,
+                export.index,
+                export.resolver,
+                index_error=refs_dir is not None and export.index is None,
+                max_claims=export_max_claims,
+                strict_privacy=strict_privacy,
+            )
+        except OSError:
+            raise ValueError("Gagal menulis paket handoff.") from None
     return document, report
 
 
@@ -244,6 +283,7 @@ def _run_refs_checks(
     metrics: dict[str, Any],
     *,
     on_progress: ProgressCallback | None,
+    export: _ExportContext | None = None,
 ) -> list[Issue]:
     """Sinkronkan indeks ``refs_dir`` sekali, lalu jalankan ``source_grounding`` dan ``similarity``.
 
@@ -277,12 +317,13 @@ def _run_refs_checks(
         f"--refs-dir '{refs_dir}' {status}. Semuanya 100% lokal dan hanya petunjuk untuk "
         "ditinjau, bukan penilaian plagiarisme; alat ini tidak menggantikan Turnitin/iThenticate."
     )
-    if not active:
+    if not active and export is None:
         return []
     found: list[Issue] = []
     try:
         index = RefsIndex(index_db)
-        sync = RefsIndexer(index).sync(refs_dir, on_progress=on_progress)
+        # Indeks menyimpan path relatif. Nama, ukuran, dan mtime bisa sama di folder lain.
+        sync = RefsIndexer(index).sync(refs_dir, force=export is not None, on_progress=on_progress)
         notes.append(_sync_summary(refs_dir, sync))
         notes.extend(sync.info_messages())
         metrics["refs_scanned"] = sync.scanned
@@ -301,6 +342,8 @@ def _run_refs_checks(
             notes.extend(similarity.last_notes)
             metrics.update(similarity.last_metrics)
             metrics["similarity_engine"] = index.engine
+        if export is not None:
+            export.index, export.resolver = index, resolver
     except (sqlite3.Error, OSError) as exc:
         notes.append(
             f"source_grounding/similarity dilewati: indeks '{index_db}' tidak bisa dipakai "

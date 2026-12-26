@@ -323,3 +323,53 @@ def test_claim_candidate_lang_from_document_and_defaults() -> None:
         signals=(),
     )
     assert keyword.lang == "auto"
+
+
+def test_duplicate_keys_and_alias(tmp_path: Path) -> None:
+    from naskah_lint.analyzers.source_grounding import SourceGroundingAnalyzer
+
+    refs = tmp_path / "refs"
+    write_text_pdf(refs / "sari-2020.pdf", [["The sample contained 75 participants."]])
+    index = RefsIndex(tmp_path / "refs.sqlite")
+    RefsIndexer(index).sync(refs)
+    resolver = RefsResolver(index, refs)
+    analyzer = SourceGroundingAnalyzer(index, resolver)
+    path = tmp_path / "doc.md"
+    path.write_text(
+        "Efisiensi mencapai 87% (Sari, 2020).\n\n# Daftar Pustaka\n\n"
+        "Sari, D. (2020). Studi pertama. Jurnal A.\n",
+        encoding="utf-8",
+    )
+    doc = select_parser(path).parse(path, "id")
+    (first,) = doc.bibliography_entries
+    first.alias_keys = ["sari2020", "alias2020"]
+    second = first.model_copy(update={"title": "Studi kedua", "alias_keys": []})
+    for entries in ([first, second], [second, first]):
+        doc.bibliography_entries = entries
+        assert build_source_map(doc, resolver)["sari2020"].category == "ambiguous"
+        assert analyzer.analyze(doc) == []
+        assert analyzer.last_metrics["source_grounding_sources_ambiguous"] == 1
+    doc.bibliography_entries = [first]
+    for key in ("sari2020", "alias2020"):
+        doc.in_text_citations[0].citation_key = key
+        assert build_source_map(doc, resolver)[key].category == "ok"
+        analyzer.analyze(doc)
+        assert analyzer.last_metrics["source_grounding_sources_verifiable"] == 1
+
+
+def test_export_zero_bypasses_quota() -> None:
+    doc = make_doc(
+        [
+            (
+                f"Efisiensi mencapai {i}% dalam pengujian reaksi kimia pada suhu tinggi (Sari, 2020).",
+                "sari2020",
+            )
+            for i in range(45)
+        ]
+    )
+    for limit, count in [(0, 45), (7, 7), (None, 2)]:
+        result = analyze_claims(doc, OK, profile(2), export_max_claims=limit)
+        assert len(result.selected) == count
+        assert result.counters["not_selected_max_claims"] == 45 - count
+        if limit == 0:
+            assert [c.paragraph_index for c in result.selected] == list(range(45))

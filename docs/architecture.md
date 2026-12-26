@@ -31,7 +31,15 @@ Naskah (.md / .docx / .pdf) + rules/*.yaml    (.tex dan ./refs/*.pdf: roadmap)
 
 `pipeline.py` menyambungkan layer 1, 2, dan 4: `run_check(path, profile, rules_dir, language, online=..., cache_db=..., abstract_grounding=...)` memilih parser dari ekstensi, menjalankan analyzer yang diaktifkan profil (`checks:`), lalu mengembalikan `(Document, AuditReport)`. `cli.py` hanya memvalidasi argumen, memanggil `run_check`, dan memanggil reporter. Jalur indeks (v0.3 langkah 5): `run_index_refs(refs_dir, index_db, force=...)` dan `run_refs_status(refs_dir, index_db, manuscript=...)` membangun/membaca indeks korpus `./refs/` lewat `storage/refs_*.py`. Sejak langkah 6, `run_check(..., refs_dir=..., refs_index_db=..., on_refs_progress=...)` memakai indeks yang sama **hanya bila `refs_dir` diberikan**: `RefsIndexer.sync` (inkremental; berkas yang `size`/`mtime_ns`/`extractor_version`-nya tidak berubah dilewati tanpa hash atau ekstraksi), lalu `RefsResolver` dan `SourceGroundingAnalyzer`. Tanpa `refs_dir` tidak ada berkas indeks yang dibuat atau dibaca. Kegagalan indeks (`sqlite3.Error`/`OSError`) menjadi catatan laporan dan `source_grounding` dilewati; analyzer lain tetap berjalan.
 
-## Status modul (v0.3, paket 0.3.0)
+## Ekspor Handoff v1
+
+`check --export-handoff DIR` meneruskan opsi ke `run_check()` yang tetap mengembalikan pasangan Document dan AuditReport. Konteks ekspor menerima indeks dan resolver dari satu kali sinkronisasi di `_run_refs_checks()`, termasuk saat pemeriksaan PDF profil dimatikan. Saat ekspor, sinkronisasi memaksa pembacaan ulang karena path indeks relatif. Kegagalan indeks menghasilkan status `index_error`.
+
+Reporter `reporters/handoff.py` membangun blok dan offset byte UTF-8 bersamaan. `build_source_map()` dan `analyze_claims()` memakai profil aktif. Batas ekspor nol melewati pemeringkatan setelah filter. Klaim terpilih dan klaim tanpa sumber digabung menurut posisi. `LexicalRetriever` tanpa penerjemah mengambil bukti per dokumen unik per klaim. ID sumber hanya berlaku dalam paket.
+
+Metadata disusun dari field yang diizinkan. Pemeriksaan path pada teks sumber terpisah dari pemeriksaan metadata. Ketiga berkas ditulis dengan newline LF di direktori sementara sejajar, dibaca ulang dan divalidasi sebelum direktori dipindahkan ke tujuan baru.
+
+## Status modul (paket 0.4.0)
 
 | Modul | Status | Catatan |
 | --- | --- | --- |
@@ -40,8 +48,8 @@ Naskah (.md / .docx / .pdf) + rules/*.yaml    (.tex dan ./refs/*.pdf: roadmap)
 | `textutils.py` | Aktif | Pemisah kalimat (paham singkatan `dkk.`, `hlm.`), statistik panjang kalimat, `make_excerpt`. |
 | `pipeline.py` | Aktif | Orkestrasi parser, analyzer, dan laporan. |
 | `parsers/base.py` | Aktif | `BaseParser`, `Block` (termasuk `footnote_refs` dan `footnote_notes`), dan `assemble_document()` (bagian, pemisahan daftar pustaka, ekstraksi sitasi, metadata catatan kaki). |
-| `parsers/markdown_parser.py` | Aktif | `.md`: heading, paragraf, daftar, blockquote, persamaan `$$`, penanda catatan kaki `[^n]` (isi definisinya dibaca dan dipetakan ke paragraf perujuk, tidak menjadi paragraf), front matter/kode/tabel dilewati. |
-| `parsers/docx_parser.py` | Aktif (best-effort) | Heading dari style, lalu `w:outlineLvl`, lalu heuristik ketat untuk paragraf tanpa style (pendek, tanpa titik akhir, seluruhnya tebal atau font > median isi, DAN berpola `BAB I`/`1.2 Judul`/judul baku; >= 3 butir bernomor berurutan dianggap daftar). Kutipan blok dari style `Quote`, persamaan OMML dicatat, isi `footnotes.xml`/`endnotes.xml` dibaca lewat part python-docx dan dipetakan ke paragraf perujuk; tabel dilewati. |
+| `parsers/markdown_parser.py` | Aktif | `.md`: heading, paragraf, daftar, blockquote, persamaan `$$`, penanda catatan kaki `[^n]` (isi definisinya dibaca dan dipetakan ke paragraf perujuk, tidak menjadi paragraf), front matter/kode/tabel DOCX disimpan di metadata sesuai urutan body. |
+| `parsers/docx_parser.py` | Aktif (best-effort) | Heading dari style, lalu `w:outlineLvl`, lalu heuristik ketat untuk paragraf tanpa style (pendek, tanpa titik akhir, seluruhnya tebal atau font > median isi, DAN berpola `BAB I`/`1.2 Judul`/judul baku; >= 3 butir bernomor berurutan dianggap daftar). Kutipan blok dari style `Quote`, persamaan OMML dicatat, isi `footnotes.xml`/`endnotes.xml` dibaca lewat part python-docx dan dipetakan ke paragraf perujuk; tabel DOCX disimpan di metadata sesuai urutan body. |
 | `parsers/headings.py` | Aktif (v0.2b) | Pola heading bernomor/baku bersama PDF dan DOCX, penurunan butir daftar bernomor, penataan level heading bernomor. Sejak v0.3 (4.5): judul daftar pustaka yang berdiri sendiri (`DAFTAR PUSTAKA`, `REFERENSI`, `References`, ...) dikenali sebagai heading DOCX walau tidak tebal/berstyle (pola ada di `parsers/bibtitle.py`, bebas siklus impor). |
 | `langdetect.py` | Aktif (v0.2a.1) | Deteksi bahasa offline (Indonesia/Inggris) dari hitungan kata fungsi; hasil `"id"`, `"en"`, atau `"auto"` bila ragu. Dipanggil `assemble_document()` saat `--lang auto`. |
 | `parsers/citation_extractor.py` | Aktif (heuristik) | In-text APA/Harvard/IEEE dan entri daftar pustaka. Sejak v0.3 (4.5): penulis lembaga berawalan kata baku (`Dewan`, `Kementerian`, `Bank`, `World`, `International`, ...) dibentuk kuncinya dari seluruh kata bermakna (`org_slug`), tidak dipecah di `dan`/`&`, dan sufiks `Republik Indonesia`/`RI` dibuang; narasi `Dewan Energi Nasional (2023)` ditangkap utuh. Singkatan tidak ditebak. |

@@ -13,7 +13,7 @@ from naskah_lint.parsers.citation_extractor import CitationExtractor, find_bibli
 
 PREAMBLE_TITLE = "(Pembuka)"
 
-BlockKind = Literal["heading", "paragraph", "quote", "equation"]
+BlockKind = Literal["heading", "paragraph", "quote", "equation", "table"]
 
 
 @dataclass
@@ -28,6 +28,7 @@ class Block:
     footnote_refs: int = 0  # jumlah penanda catatan kaki/akhir di blok ini
     # isi catatan yang terbaca, menurut urutan rujukan di blok ini
     footnote_notes: list[str] = field(default_factory=list)
+    partial: bool = False
 
 
 class BaseParser(ABC):
@@ -63,6 +64,7 @@ def assemble_document(
     paragraphs: list[Paragraph] = []
     sections: list[Section] = []
     equations: list[dict[str, Any]] = []
+    tables: list[dict[str, Any]] = []
     heading_levels: dict[int, int] = {}
     paragraph_lines: dict[int, int] = {}
     footnote_paragraphs: list[int] = []
@@ -73,6 +75,16 @@ def assemble_document(
     for block in blocks:
         text = block.text.strip()
         if not text:
+            continue
+        if block.kind == "table":
+            tables.append(
+                {
+                    "after_paragraph": len(paragraphs) - 1,
+                    "order": len(tables),
+                    "markdown": text,
+                    "partial": block.partial,
+                }
+            )
             continue
         if block.kind == "equation":
             equations.append(
@@ -125,6 +137,7 @@ def assemble_document(
             "bibliography_heading_index": marker,
             "bibliography_paragraph_indices": sorted(bib_indices),
             "equations": equations,
+            "tables": tables,
             "footnote_paragraphs": footnote_paragraphs,
             # True bila ISI catatan kaki/akhir terbaca (DOCX, Markdown); sitasi di dalamnya
             # dihitung sebagai sitasi di paragraf perujuk. PDF tidak pernah terbaca.

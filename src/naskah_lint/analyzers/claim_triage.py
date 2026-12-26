@@ -16,10 +16,15 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from naskah_lint.analyzers._common import CitedSentence, cited_sentences, section_paths
+from naskah_lint.analyzers._common import (
+    CitedSentence,
+    bibliography_indices,
+    cited_sentences,
+    section_paths,
+)
 from naskah_lint.analyzers.source_grounding import claim_numbers, mask_quotes
 from naskah_lint.config import ProfileConfig
-from naskah_lint.models.schemas import Citation, Document
+from naskah_lint.models.schemas import Document
 from naskah_lint.storage.refs_resolver import RefsResolver, Resolution
 
 DEFAULT_MAX_CLAIMS = 40
@@ -202,22 +207,27 @@ def _category(resolution: Resolution) -> str:
     return str(resolution.status)
 
 
-def build_source_map(document: Document, resolver: RefsResolver) -> dict[str, SourceRef]:
+def build_source_map(
+    document: Document, resolver: RefsResolver, *, retain_unreadable_ids: bool = False
+) -> dict[str, SourceRef]:
     """Petakan setiap kunci sitasi naskah ke ``SourceRef`` (status PDF lokal di ``./refs/``)."""
-    entries: dict[str, Citation] = {}
-    for entry in document.bibliography_entries:
-        for key in (entry.citation_key, *entry.alias_keys):
-            if key:
-                entries.setdefault(key, entry)
+    entries = bibliography_indices(document)
     result: dict[str, SourceRef] = {}
     keys = sorted({c.citation_key for c in document.in_text_citations if c.citation_key})
     for key in keys:
-        found = entries.get(key)
-        resolution = resolver.resolve(found) if found else resolver.resolve_key(key)
+        indices = entries.get(key, [])
+        if len(indices) > 1:
+            result[key] = SourceRef(None, "ambiguous")
+            continue
+        resolution = (
+            resolver.resolve(document.bibliography_entries[indices[0]])
+            if indices
+            else resolver.resolve_key(key)
+        )
         category = _category(resolution)
         if category == "ok" and resolution.doc_id is None:
             category = "error"
-        doc_id = resolution.doc_id if category == "ok" else None
+        doc_id = resolution.doc_id if category == "ok" or retain_unreadable_ids else None
         result[key] = SourceRef(doc_id=doc_id, category=category)
     return result
 
@@ -403,12 +413,19 @@ def analyze_claims(
     document: Document,
     source_map: Mapping[str, SourceRef],
     profile: ProfileConfig | None = None,
+    *,
+    export_max_claims: int | None = None,
 ) -> TriageResult:
     """Ekstrak dan triase klaim bersitasi; tidak ada vonis semantik."""
     thresholds: Mapping[str, Any] = profile.thresholds if profile is not None else {}
     max_claims = _int_threshold(thresholds, "claim_auditor_max_claims", DEFAULT_MAX_CLAIMS)
     extraction = _extract(document, source_map, thresholds)
-    selected, truncated = triage(extraction.candidates, max_claims=max_claims)
+    if export_max_claims is not None:
+        max_claims = export_max_claims
+    if export_max_claims == 0:
+        selected, truncated = sorted(extraction.candidates, key=_position), 0
+    else:
+        selected, truncated = triage(extraction.candidates, max_claims=max_claims)
     counters = {name: int(extraction.counters[name]) for name in COUNTER_KEYS}
     counters["not_selected_max_claims"] = truncated
     counters["selected"] = len(selected)

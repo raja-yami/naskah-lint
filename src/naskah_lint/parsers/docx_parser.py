@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from pathlib import Path
 from statistics import median
 from typing import Any
 
 from docx import Document as open_docx
 from docx.oxml import parse_xml
+from docx.table import Table
+from docx.text.paragraph import Paragraph
 
 from naskah_lint.models.schemas import Document, DocumentFormat
 from naskah_lint.parsers.base import BaseParser, Block, assemble_document
@@ -126,6 +129,50 @@ def _all_bold(paragraph: Any) -> bool:
     return True
 
 
+def _body_items(doc: Any) -> Iterator[Paragraph | Table]:
+    if hasattr(doc, "iter_inner_content"):
+        yield from doc.iter_inner_content()
+        return
+    for child in doc.element.body:
+        if child.tag == f"{{{_WORD_NS}}}p":
+            yield Paragraph(child, doc)
+        elif child.tag == f"{{{_WORD_NS}}}tbl":
+            yield Table(child, doc)
+
+
+def _table_block(table: Table, number: int, warnings: list[str]) -> Block:
+    lines: list[str] = []
+    seen: set[Any] = set()
+    problems: set[str] = set()
+    try:
+        width = len(table.columns)
+        if not width or not len(table.rows):
+            raise ValueError("empty grid")
+        for row in table.rows:
+            values = [""] * getattr(row, "grid_cols_before", 0)
+            for cell in row.cells:
+                if cell._tc in seen:
+                    values.append("")
+                    continue
+                seen.add(cell._tc)
+                if cell.tables:
+                    problems.add("tabel bersarang dilewati")
+                text = cell.text.replace("\\", "\\\\").replace("|", "\\|")
+                values.append("<br>".join(text.splitlines()))
+            values.extend([""] * getattr(row, "grid_cols_after", 0))
+            if len(values) != width:
+                problems.add("jumlah sel tidak sesuai kisi")
+                values = (values + [""] * width)[:width]
+            lines.append("| " + " | ".join(values) + " |")
+            if len(lines) == 1:
+                lines.append("| " + " | ".join(["---"] * width) + " |")
+    except Exception:
+        problems.add("struktur tabel rusak")
+    if problems:
+        warnings.append(f"Tabel {number} parsial: " + ", ".join(sorted(problems)))
+    return Block("\n".join(lines) or "[tabel tidak terbaca]", "table", partial=bool(problems))
+
+
 class DocxParser(BaseParser):
     """Parses Microsoft Word (.docx) manuscripts into normalized Document objects.
 
@@ -135,8 +182,8 @@ class DocxParser(BaseParser):
     dan berpola `BAB I` / `1.2 Judul` / judul bagian baku). Heading palsu mengeluarkan paragraf
     dari pemeriksaan, sehingga presisi diutamakan. Kutipan blok dari style
     `Quote`/`Block Text`/`Kutipan`, dan persamaan dari elemen OMML (`m:oMath`) dicatat di
-    `metadata["equations"]`. Tabel, kotak teks, dan header/footer dilewati (dicatat di
-    `metadata["parse_warnings"]`). Isi catatan kaki/akhir (`footnotes.xml`, `endnotes.xml`)
+    `metadata["equations"]`. Tabel disimpan terpisah di metadata tables.
+    Kotak teks dan header/footer dilewati. Isi catatan kaki/akhir (`footnotes.xml`, `endnotes.xml`)
     dibaca dan dipetakan ke paragraf yang merujuknya (`metadata["footnote_notes"]`); sitasi di
     dalamnya dihitung sebagai sitasi paragraf perujuk. Nomor halaman tidak tersedia dari file
     .docx, sehingga lokasi memakai nomor paragraf.
@@ -167,7 +214,13 @@ class DocxParser(BaseParser):
         body_size = self._body_font_size(docx_file.paragraphs)
         blocks: list[Block] = []
         heuristic: set[int] = set()
-        for number, paragraph in enumerate(docx_file.paragraphs, start=1):
+        number = table_number = 0
+        for paragraph in _body_items(docx_file):
+            if isinstance(paragraph, Table):
+                table_number += 1
+                blocks.append(_table_block(paragraph, table_number, warnings))
+                continue
+            number += 1
             try:
                 made = self._blocks_from_paragraph(paragraph, notes, body_size)
             except Exception as exc:  # never crash on one complex element
@@ -180,8 +233,6 @@ class DocxParser(BaseParser):
 
         blocks = self._demote_heuristic_lists(blocks, heuristic)
 
-        if docx_file.tables:
-            warnings.append(f"{len(docx_file.tables)} tabel dilewati (belum didukung).")
         footnote_total = sum(block.footnote_refs for block in blocks)
         read_total = sum(len(block.footnote_notes) for block in blocks)
         readable = notes_ok and (read_total > 0 or footnote_total == 0)

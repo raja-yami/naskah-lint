@@ -153,6 +153,26 @@ def check(
             "Tanpa --online hanya memakai abstrak di cache lokal. Hanya entri ber-DOI."
         ),
     ),
+    export_handoff: Path | None = typer.Option(
+        None,
+        "--export-handoff",
+        rich_help_panel="Ekspor offline",
+        metavar="DIR",
+        help="Ekspor tiga berkas handoff v1 ke direktori baru, hanya offline.",
+    ),
+    max_claims: int = typer.Option(
+        40,
+        "--max-claims",
+        rich_help_panel="Ekspor offline",
+        min=0,
+        help="Batas klaim ekspor setelah filter (0 = semua).",
+    ),
+    strict_privacy: bool = typer.Option(
+        False,
+        "--strict-privacy",
+        rich_help_panel="Ekspor offline",
+        help="Tolak ekspor bila teks sumber memuat path lokal.",
+    ),
     semantic: bool = typer.Option(
         False,
         "--semantic",
@@ -160,6 +180,17 @@ def check(
     ),
 ) -> None:
     """Audit naskah: anti-AI slop, sinkronisasi sitasi, audit draf mandiri, dan bibliografi."""
+    if export_handoff is None:
+        if max_claims != 40 or strict_privacy:
+            raise typer.BadParameter(
+                "--max-claims dan --strict-privacy memerlukan --export-handoff."
+            )
+    else:
+        if online or semantic:
+            raise typer.BadParameter("Gunakan mode offline tanpa --online atau --semantic.")
+        for output in (html, json_path, cache_db, refs_index_db):
+            if output and output.resolve().is_relative_to(export_handoff.resolve()):
+                raise typer.BadParameter("Laporan dan cache harus di luar paket handoff.")
     if not manuscript.is_file():
         err_console.print(f"[red]Error:[/red] File naskah tidak ditemukan: {manuscript}")
         raise typer.Exit(code=1)
@@ -194,7 +225,10 @@ def check(
             title_search=title_search,
             refs_dir=refs_dir,
             refs_index_db=refs_index_db,
-            on_refs_progress=progress,
+            on_refs_progress=progress if export_handoff is None else None,
+            export_handoff=export_handoff,
+            export_max_claims=max_claims,
+            strict_privacy=strict_privacy,
         )
     except FileNotFoundError as exc:
         available = ", ".join(list_profiles(resolve_rules_dir(rules_dir))) or "-"
@@ -213,7 +247,10 @@ def check(
         err_console.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(code=1) from exc
 
-    TerminalReporter(console).render(report)
+    if export_handoff is None:
+        TerminalReporter(console).render(report)
+    else:
+        console.print("Ekspor handoff selesai. Periksa privacy_warnings sebelum berbagi.")
 
     if html is not None:
         HtmlReporter().write(report, html)

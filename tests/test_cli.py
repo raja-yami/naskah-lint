@@ -154,3 +154,20 @@ def test_cli_help_has_no_ansi_escapes() -> None:
     result = runner.invoke(app, ["check", "--help"])
     assert result.exit_code == 0
     assert "\x1b" not in result.output
+
+
+def test_handoff_usage(sample_md: Path, tmp_path: Path) -> None:
+    dest = tmp_path / "package"
+    export = ["--export-handoff", str(dest)]
+    for args in (
+        ["--strict-privacy"],
+        ["--max-claims", "1"],
+        [*export, "--online"],
+        [*export, "--semantic"],
+        [*export, "--max-claims", "-1"],
+        [*export, "--json", str(dest / "report.json")],
+    ):
+        result = runner.invoke(app, ["check", str(sample_md), *args])
+        assert result.exit_code == 2
+        assert "No such option" not in result.output
+        assert not dest.exists()
