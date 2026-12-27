@@ -31,7 +31,7 @@ Naskah (.md / .docx / .pdf) + rules/*.yaml (dikemas di src/naskah_lint/rules/)  
 
 `pipeline.py` menyambungkan layer 1, 2, dan 4: `run_check(path, profile, rules_dir, language, online=..., cache_db=..., abstract_grounding=...)` memilih parser dari ekstensi, menjalankan analyzer yang diaktifkan profil (`checks:`), lalu mengembalikan `(Document, AuditReport)`. `cli.py` hanya memvalidasi argumen, memanggil `run_check`, dan memanggil reporter. Jalur indeks (v0.3 langkah 5): `run_index_refs(refs_dir, index_db, force=...)` dan `run_refs_status(refs_dir, index_db, manuscript=...)` membangun/membaca indeks korpus `./refs/` lewat `storage/refs_*.py`. Sejak langkah 6, `run_check(..., refs_dir=..., refs_index_db=..., on_refs_progress=...)` memakai indeks yang sama **hanya bila `refs_dir` diberikan**: `RefsIndexer.sync` (inkremental; berkas yang `size`/`mtime_ns`/`extractor_version`-nya tidak berubah dilewati tanpa hash atau ekstraksi), lalu `RefsResolver` dan `SourceGroundingAnalyzer`. Tanpa `refs_dir` tidak ada berkas indeks yang dibuat atau dibaca. Kegagalan indeks (`sqlite3.Error`/`OSError`) menjadi catatan laporan dan `source_grounding` dilewati; analyzer lain tetap berjalan.
 
-## Status modul (v0.3, paket 0.3.0)
+## Status modul (v0.4, paket 0.4.0)
 
 | Modul | Status | Catatan |
 | --- | --- | --- |

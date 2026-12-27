@@ -4,7 +4,7 @@
 
 **Linter kualitas tulisan akademik & alat verifikasi referensi lokal (*local-first*, open-source) untuk mahasiswa Indonesia (dukungan Bahasa Indonesia & Inggris).**
 
-> **Status Proyek Saat Ini (`v0.3`, paket `0.3.0`):** `v0.3` selesai dan dirilis; `v0.4` (`claim_auditor`, `--semantic`, `--report-lang`) aktif sebagai opt-in pada branch `forgehacks-v0.4` (sprint ForgeHacks Desember 2026); lihat [README.md](../README.md) dan [docs/limitations.md](limitations.md).
+> **Status Proyek Saat Ini (`v0.4`, paket `0.4.0`):** `v0.3` selesai dan dirilis; `v0.4` (`claim_auditor`, `--semantic`, `--report-lang`) aktif sebagai opt-in (sprint ForgeHacks Desember 2026, branch `forgehacks-v0.4`); lihat [README.md](../README.md) dan [docs/limitations.md](limitations.md).
 > Pipeline audit **offline** maupun **verifikasi bibliografi online (`--online`)** sudah berjalan untuk berkas **`.md`**, **`.docx`**, dan **`.pdf`** berbasis teks: ekstraksi struktur & sitasi dasar (APA, Harvard, IEEE), **Anti-AI Slop Linter**, **sinkronisasi sitasi** dua arah, **verifikasi metadata daftar pustaka (`BibVerifier`)** ke Crossref & OpenAlex dengan **`LocalCache` SQLite** (`.naskah-lint/cache.sqlite3`), perintah `verify-refs --manuscript`, serta laporan **Terminal (`Rich`)**, **HTML mandiri**, dan **JSON**.
 >
 > **Baru di `v0.2a`: Audit Draf Mandiri.** Cukup satu file draf, **tanpa `./refs/` dan 100% offline**: `GROUND-001` menandai paragraf yang memuat klaim empiris atau rujukan studi tanpa sitasi in-text formal, dan `SIM-001` menandai paragraf yang hampir identik antar bagian. Keduanya berupa **petunjuk untuk ditinjau (bukan tuduhan)** dan umumnya berseverity `INFO`.
