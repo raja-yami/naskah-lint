@@ -64,7 +64,7 @@ naskah-lint check demo/sample_paper_en.md --profile makalah --refs-dir demo/refs
   --report-lang en --html demo_report.html --json demo_report.json
 ```
 
-(PowerShell version: [demo/README.md](demo/README.md).) The run below used the Cerebras OpenAI-compatible endpoint with `gpt-oss-120b` and prompt `cjv3-en`; no API key is stored in the report or the cache. Claim sentences and the retrieved PDF excerpts were sent to that server, which is why `--semantic-allow-remote` is required.
+(PowerShell version: [demo/README.md](demo/README.md).) The run below used the Cerebras OpenAI-compatible endpoint with `gpt-oss-120b` and prompt `cjv3-en`; no API key is stored in the report or the cache. Claim sentences and the retrieved PDF excerpts were sent to that server, which is why `--semantic-allow-remote` is required. The HTML report footer reflects this: it says the report was generated locally with no manuscript text sent only for local runs, and states that excerpts were sent to a remote model provider when `semantic_remote` is true (`id` and `en`).
 
 Actual result (4 findings: 1 `ERROR`, 1 `WARNING`, 2 `ABSTAIN`):
 

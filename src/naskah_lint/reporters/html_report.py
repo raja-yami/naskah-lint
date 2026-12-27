@@ -182,6 +182,10 @@ class HtmlReporter:
             cites=s.citation_count,
             bib=s.bibliography_count,
         )
+        footer_privacy = tr(
+            lang,
+            "html_footer_remote" if report.metrics.get("semantic_remote") is True else "html_footer",
+        )
         generated = tr(
             lang,
             "html_generated_value",
@@ -224,7 +228,7 @@ class HtmlReporter:
 {notes}
 </main>
 <footer>
-<p>{escape(DISCLAIMERS.get(lang, DISCLAIMERS["id"]))} {tr(lang, "html_footer")}</p>
+<p>{escape(DISCLAIMERS.get(lang, DISCLAIMERS["id"]))} {footer_privacy}</p>
 </footer>
 </body>
 </html>

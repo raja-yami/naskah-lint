@@ -150,3 +150,27 @@ def test_reporters_hide_docx_tables_when_absent_and_escape_attention(tmp_path: P
     buf2 = io.StringIO()
     TerminalReporter(Console(file=buf2, width=140, color_system=None)).render(crafted)
     assert "[red]x[/red]" in buf2.getvalue()
+
+
+def _remote_footer_report(tmp_path: Path, remote: bool, lang: str) -> AuditReport:
+    report = AuditReport(document_path=tmp_path / "x.md", report_lang=lang)
+    report.metrics["semantic_remote"] = remote
+    return report
+
+
+def test_html_footer_local_only_when_semantic_not_remote(tmp_path: Path) -> None:
+    id_html = HtmlReporter().render(_remote_footer_report(tmp_path, False, "id"))
+    assert "tidak mengirim isi naskah ke mana pun" in id_html
+    assert "model jarak jauh" not in id_html
+    en_html = HtmlReporter().render(_remote_footer_report(tmp_path, False, "en"))
+    assert "sends no manuscript text anywhere" in en_html
+    assert "remote model" not in en_html
+
+
+def test_html_footer_discloses_remote_excerpts_when_semantic_remote(tmp_path: Path) -> None:
+    id_html = HtmlReporter().render(_remote_footer_report(tmp_path, True, "id"))
+    assert "tidak mengirim isi naskah ke mana pun" not in id_html
+    assert "kutipan naskah dan sumber telah dikirim" in id_html
+    en_html = HtmlReporter().render(_remote_footer_report(tmp_path, True, "en"))
+    assert "sends no manuscript text anywhere" not in en_html
+    assert "excerpts were sent to that model provider" in en_html
