@@ -366,5 +366,5 @@ def test_cli_check_json_and_help_state_that_both_checks_are_active(
         "cited",
         "source_snippet",
     } <= set(sims[0]["evidence"])
-    flat = " ".join(runner.invoke(app, ["check", "--help"]).output.split())
+    flat = " ".join(runner.invoke(app, ["check", "--help"], env={"COLUMNS": "200"}).output.split())
     assert "Aktif untuk source_grounding dan" in flat and "BELUM tersedia" not in flat

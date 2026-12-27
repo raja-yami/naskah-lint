@@ -1,6 +1,6 @@
 ---
 name: Usulan Aturan Anti-Slop Baru
-about: Usulkan frasa klise AI, transisi kaku, atau pola format baru untuk rules/
+about: Usulkan frasa klise AI, transisi kaku, atau pola format baru untuk src/naskah_lint/rules/
 title: "[RULE] "
 labels: rules, enhancement
 ---

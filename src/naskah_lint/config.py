@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import atexit
 import re
+import shutil
+import tempfile
+from importlib import resources
+from importlib.resources.abc import Traversable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -61,6 +66,26 @@ class RuntimeConfig(BaseModel):
     llm_endpoint: str | None = None
     llm_allow_remote: bool = False
 
+
+# Salinan ringan dari storage.semantic_cache.DEFAULT_SEMANTIC_DB_PATH (dijaga sama oleh tes) agar
+# mengimpor CLI/pipeline tidak memuat modul LLM atau cache semantik pada jalur offline.
+DEFAULT_SEMANTIC_DB_PATH = Path(".naskah-lint/semantic.sqlite")
+DEFAULT_SEMANTIC_MAX_CLAIMS = 10
+DEFAULT_SEMANTIC_TIMEOUT = 30.0
+
+
+class SemanticOptions(BaseModel):
+    """Opsi ``--semantic`` (audit klaim via LLM). Tanpa objek ini tidak ada panggilan LLM."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: Literal["ollama", "openai"] = "ollama"
+    model: str | None = None
+    base_url: str | None = None
+    allow_remote: bool = False
+    max_claims: int = Field(default=DEFAULT_SEMANTIC_MAX_CLAIMS, ge=1)
+    timeout: float = Field(default=DEFAULT_SEMANTIC_TIMEOUT, gt=0)
+    db_path: Path = DEFAULT_SEMANTIC_DB_PATH
 
 MatchType = Literal["phrase", "regex", "sentence_start_cluster", "burstiness"]
 
@@ -235,14 +260,44 @@ def load_grounding_patterns(
     return patterns
 
 
+def packaged_rules_dir() -> Path:
+    """Return the default rules directory bundled inside the installed package.
+
+    Dibaca lewat `importlib.resources` agar berfungsi untuk instalasi wheel maupun editable.
+    """
+    resource = resources.files("naskah_lint").joinpath("rules")
+    if isinstance(resource, Path):
+        return resource
+    # Fallback untuk loader non-filesystem (mis. zipimport): ekstrak ke folder sementara.
+    return _extract_packaged_rules(resource)
+
+
+def _extract_packaged_rules(resource: Traversable) -> Path:
+    """Copy bundled rules from a non-filesystem resource into a temp dir cleaned at exit."""
+    temp_root = Path(tempfile.mkdtemp(prefix="naskah-lint-rules-"))
+    atexit.register(shutil.rmtree, temp_root, ignore_errors=True)
+
+    def copy(node: Traversable, target: Path) -> None:
+        target.mkdir(parents=True, exist_ok=True)
+        for child in node.iterdir():
+            if child.is_dir():
+                copy(child, target / child.name)
+            elif child.name.endswith(".yaml"):
+                (target / child.name).write_bytes(child.read_bytes())
+
+    copy(resource, temp_root)
+    return temp_root
+
+
 def resolve_rules_dir(explicit: Path | None = None) -> Path:
-    """Find the rules directory: explicit path, ./rules, then the source checkout."""
+    """Find the rules directory.
+
+    Prioritas: `--rules-dir` eksplisit, lalu `./rules` di folder kerja (bila berisi `profiles/`),
+    lalu aturan bawaan yang dikemas di dalam package.
+    """
     if explicit is not None:
         return explicit
     cwd_rules = Path("rules")
     if (cwd_rules / "profiles").is_dir():
         return cwd_rules
-    checkout_rules = Path(__file__).resolve().parents[2] / "rules"
-    if (checkout_rules / "profiles").is_dir():
-        return checkout_rules
-    return cwd_rules
+    return packaged_rules_dir()

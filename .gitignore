@@ -30,6 +30,10 @@ htmlcov/
 .cache/
 naskah-report*.html
 naskah-report*.json
+# Keluaran demo/laporan buatan pengguna di akar repo (jangan ikut ter-commit)
+demo_report.*
+/report.html
+/report.json
 
 # Privasi naskah & referensi pribadi mahasiswa
 # Jangan pernah tanpa sengaja meng-commit draf tugas, makalah, skripsi, atau PDF jurnal pribadi ke GitHub!
@@ -47,6 +51,9 @@ naskah-report*.json
 # Jangan taruh naskah atau PDF asli di tests/fixtures/ (hanya file sintetis buatan sendiri).
 !/tests/fixtures/
 !/tests/fixtures/**
+# PDF sintetis demo (teks fiktif buatan sendiri, dibuat oleh demo/make_demo_pdfs.py).
+!/demo/refs/
+!/demo/refs/*.pdf
 
 # Environment variables & secrets (misalnya API key BYOK opsional)
 .env

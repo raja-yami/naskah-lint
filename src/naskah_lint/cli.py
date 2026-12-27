@@ -11,7 +11,14 @@ from rich.console import Console
 from rich.markup import escape
 
 from naskah_lint import __version__
-from naskah_lint.config import list_profiles, resolve_rules_dir
+from naskah_lint.config import (
+    DEFAULT_SEMANTIC_DB_PATH,
+    DEFAULT_SEMANTIC_MAX_CLAIMS,
+    DEFAULT_SEMANTIC_TIMEOUT,
+    SemanticOptions,
+    list_profiles,
+    resolve_rules_dir,
+)
 from naskah_lint.pipeline import (
     UnsupportedFormatError,
     run_check,
@@ -103,7 +110,7 @@ def check(
     rules_dir: Path | None = typer.Option(
         None,
         "--rules-dir",
-        help="Folder aturan YAML. Bawaan: ./rules, lalu folder rules di repositori.",
+        help="Folder aturan YAML. Bawaan: ./rules (jika ada), lalu aturan bawaan package.",
     ),
     refs_dir: Path | None = typer.Option(
         None,
@@ -156,7 +163,66 @@ def check(
     semantic: bool = typer.Option(
         False,
         "--semantic",
-        help="[Belum aktif] Audit klaim semantik via LLM lokal (v0.4).",
+        help=(
+            "Audit klaim semantik (CLAIM-*): membandingkan kalimat bersitasi dengan potongan PDF "
+            "sumber memakai LLM, lalu memberi pertanyaan Sokratik untuk memeriksa sumber sendiri. "
+            "Butuh --refs-dir. Bawaan LLM lokal (Ollama); tanpa flag ini tidak ada panggilan LLM."
+        ),
+    ),
+    semantic_provider: str = typer.Option(
+        "ollama",
+        "--semantic-provider",
+        help="Penyedia LLM untuk --semantic: 'ollama' (bawaan) atau 'openai' (OpenAI-compatible).",
+    ),
+    semantic_model: str | None = typer.Option(
+        None,
+        "--semantic-model",
+        help="Nama model. Bawaan 'llama3.1:8b' untuk ollama; wajib diisi untuk openai.",
+    ),
+    semantic_base_url: str | None = typer.Option(
+        None,
+        "--semantic-base-url",
+        help=(
+            "Endpoint LLM. Bawaan: http://localhost:11434 (ollama) atau "
+            "http://localhost:1234/v1 (openai). Kunci API dibaca dari env "
+            "NASKAH_LINT_LLM_API_KEY, tidak pernah dari argumen."
+        ),
+    ),
+    semantic_allow_remote: bool = typer.Option(
+        False,
+        "--semantic-allow-remote",
+        help=(
+            "Izinkan endpoint non-localhost. Kalimat klaim dan potongan PDF sumber akan "
+            "TERKIRIM ke server itu; tanpa flag ini endpoint remote ditolak."
+        ),
+    ),
+    max_claims: int = typer.Option(
+        DEFAULT_SEMANTIC_MAX_CLAIMS,
+        "--max-claims",
+        min=1,
+        help="Maks. klaim bersitasi yang dinilai oleh --semantic (hemat waktu dan kredit API).",
+    ),
+    semantic_timeout: float = typer.Option(
+        DEFAULT_SEMANTIC_TIMEOUT,
+        "--semantic-timeout",
+        min=1.0,
+        help=(
+            "Batas waktu (detik) per panggilan LLM. Timeout atau galat endpoint menjadikan "
+            "klaim itu ABSTAIN, bukan menghentikan audit."
+        ),
+    ),
+    semantic_db: Path = typer.Option(
+        DEFAULT_SEMANTIC_DB_PATH,
+        "--semantic-db",
+        help="Path cache SQLite vonis semantik (dipakai bersama --semantic).",
+    ),
+    report_lang: str = typer.Option(
+        "id",
+        "--report-lang",
+        help=(
+            "Bahasa tampilan laporan terminal dan HTML: 'id' (bawaan) atau 'en'. Dengan 'en', "
+            "temuan CLAIM-* juga memakai prompt penilai berbahasa Inggris (cjv3-en)."
+        ),
     ),
 ) -> None:
     """Audit naskah: anti-AI slop, sinkronisasi sitasi, audit draf mandiri, dan bibliografi."""
@@ -167,10 +233,27 @@ def check(
         err_console.print("[red]Error:[/red] --lang harus 'auto', 'id', atau 'en'.")
         raise typer.Exit(code=1)
 
-    if semantic:
+    if report_lang not in {"id", "en"}:
+        err_console.print("[red]Error:[/red] --report-lang harus 'id' atau 'en'.")
+        raise typer.Exit(code=1)
+    if semantic_provider not in {"ollama", "openai"}:
+        err_console.print("[red]Error:[/red] --semantic-provider harus 'ollama' atau 'openai'.")
+        raise typer.Exit(code=1)
+    semantic_options: SemanticOptions | None = None
+    if semantic and refs_dir is None:
         err_console.print(
-            "[yellow]Peringatan:[/yellow] --semantic belum diimplementasikan (roadmap v0.4). "
-            "Flag diabaikan."
+            "[yellow]Peringatan:[/yellow] --semantic butuh --refs-dir (folder PDF sumber). "
+            "Audit klaim dilewati dan tidak ada panggilan LLM; pemeriksaan lain tetap berjalan."
+        )
+    elif semantic:
+        semantic_options = SemanticOptions(
+            provider=semantic_provider,  # type: ignore[arg-type]  # divalidasi di atas
+            model=semantic_model,
+            base_url=semantic_base_url,
+            allow_remote=semantic_allow_remote,
+            max_claims=max_claims,
+            timeout=semantic_timeout,
+            db_path=semantic_db,
         )
     if refs_dir is not None and not refs_dir.is_dir():
         err_console.print(
@@ -180,7 +263,8 @@ def check(
         raise typer.Exit(code=1)
 
     def progress(done: int, total: int, name: str) -> None:
-        err_console.print(f"[dim]({done}/{total}) mengindeks {escape(name)}[/dim]")
+        verb = "indexing" if report_lang == "en" else "mengindeks"
+        err_console.print(f"[dim]({done}/{total}) {verb} {escape(name)}[/dim]")
 
     try:
         _document, report = run_check(
@@ -195,6 +279,8 @@ def check(
             refs_dir=refs_dir,
             refs_index_db=refs_index_db,
             on_refs_progress=progress,
+            semantic=semantic_options,
+            report_lang=report_lang,
         )
     except FileNotFoundError as exc:
         available = ", ".join(list_profiles(resolve_rules_dir(rules_dir))) or "-"
@@ -217,10 +303,12 @@ def check(
 
     if html is not None:
         HtmlReporter().write(report, html)
-        console.print(f"Laporan HTML disimpan di: [bold]{html}[/bold]")
+        label = "HTML report saved to" if report_lang == "en" else "Laporan HTML disimpan di"
+        console.print(f"{label}: [bold]{html}[/bold]")
     if json_path is not None:
         JsonReporter().write(report, json_path)
-        console.print(f"Laporan JSON disimpan di: [bold]{json_path}[/bold]")
+        label = "JSON report saved to" if report_lang == "en" else "Laporan JSON disimpan di"
+        console.print(f"{label}: [bold]{json_path}[/bold]")
 
 
 @app.command("verify-refs")

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "naskah-lint"
-version = "0.3.0"
+version = "0.4.0"
 description = "Local-first academic writing quality linter and reference verification tool for Indonesian and English manuscripts."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -76,6 +76,11 @@ Issues = "https://github.com/raja-yami/naskah-lint/issues"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+# Aturan YAML bawaan dikemas di dalam package (src/naskah_lint/rules/) dan dibaca lewat
+# importlib.resources, sehingga ikut masuk wheel & sdist.
+[tool.setuptools.package-data]
+naskah_lint = ["rules/*.yaml", "rules/**/*.yaml"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
@@ -92,6 +97,8 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 "src/naskah_lint/cli.py" = ["B008"]
 # Templat HTML/CSS inline dan string fixture uji memang panjang.
 "src/naskah_lint/reporters/html_report.py" = ["E501"]
+# Tabel string UI dua bahasa memang panjang.
+"src/naskah_lint/reporters/i18n.py" = ["E501"]
 "tests/*" = ["E501"]
 
 [tool.mypy]

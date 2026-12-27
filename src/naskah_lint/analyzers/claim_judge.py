@@ -36,6 +36,9 @@ from naskah_lint.storage.semantic_cache import (
 from naskah_lint.textutils import normalize_search_text, normalize_ws, search_tokens
 
 JUDGE_PROMPT_VERSION = "cjv3"
+# Varian bahasa Inggris: hanya kalimat `reason` yang berbeda; `cjv3` tidak diubah sama sekali.
+JUDGE_PROMPT_VERSION_EN = "cjv3-en"
+REASON_LANGS: tuple[str, ...] = ("id", "en")
 VERDICTS: tuple[str, ...] = (
     "supported",
     "partially_supported",
@@ -102,6 +105,13 @@ SYSTEM_TEMPLATE = (
 )
 
 
+_EN_REASON_FROM = "reason is one short sentence in Indonesian, at most 200 "
+_EN_REASON_TO = "reason is one short sentence in English, at most 200 "
+assert SYSTEM_TEMPLATE.count(_EN_REASON_FROM) == 1
+# Turunan dari `SYSTEM_TEMPLATE` agar semua aturan vonis identik; hanya bahasa `reason` berubah.
+SYSTEM_TEMPLATE_EN = SYSTEM_TEMPLATE.replace(_EN_REASON_FROM, _EN_REASON_TO)
+
+
 def judge_schema(k: int) -> dict[str, Any]:
     """Bangun JSON schema keluaran penilai untuk ``k`` potongan bukti (``C1..Ck`` + ``none``).
 
@@ -141,9 +151,11 @@ def build_judge_messages(
     excerpts: Sequence[tuple[str, int | None, int | None]],
     *,
     chunk_char_limit: int = DEFAULT_CHUNK_CHAR_LIMIT,
+    reason_lang: str = "id",
 ) -> tuple[str, str]:
     """Susun pasangan ``(system, user)``; teks klaim dan potongan hanya ada di pesan ``user``."""
-    system = SYSTEM_TEMPLATE.replace("{n}", str(len(excerpts)))
+    template = SYSTEM_TEMPLATE_EN if reason_lang == "en" else SYSTEM_TEMPLATE
+    system = template.replace("{n}", str(len(excerpts)))
     parts = [f"<claim>\n{normalize_ws(claim_text)}\n</claim>"]
     for idx, (text, page_start, page_end) in enumerate(excerpts, start=1):
         pages = _format_pages(page_start, page_end)
@@ -327,6 +339,7 @@ class ClaimJudge:
         chunk_char_limit: int = DEFAULT_CHUNK_CHAR_LIMIT,
         max_tokens: int = DEFAULT_MAX_TOKENS,
         two_votes: bool = True,
+        reason_lang: str = "id",
     ) -> None:
         if isinstance(max_chunks, bool) or not 1 <= max_chunks <= 8:
             raise ValueError("max_chunks harus berada di antara 1 dan 8")
@@ -335,6 +348,13 @@ class ClaimJudge:
         if max_tokens < 1:
             raise ValueError("max_tokens harus minimal 1")
 
+        if reason_lang not in REASON_LANGS:
+            raise ValueError("reason_lang harus 'id' atau 'en'")
+        self.reason_lang = reason_lang
+        # Versi prompt ikut kunci cache vonis, sehingga hasil `cjv3` dan `cjv3-en` terpisah.
+        self.prompt_version = (
+            JUDGE_PROMPT_VERSION_EN if reason_lang == "en" else JUDGE_PROMPT_VERSION
+        )
         self.client = client
         self.cache = cache
         self.max_chunks = max_chunks
@@ -428,6 +448,7 @@ class ClaimJudge:
             normalized_claim,
             excerpts,
             chunk_char_limit=self.chunk_char_limit,
+            reason_lang=self.reason_lang,
         )
         schema = judge_schema(len(ordered_chunks))
         c_hash = claim_hash(normalized_claim)
@@ -438,7 +459,7 @@ class ClaimJudge:
             source_sha256=source_sha256,
             evidence_hash=e_hash,
             model_id=model_id,
-            prompt_version=JUDGE_PROMPT_VERSION,
+            prompt_version=self.prompt_version,
         )
         raw, from_cache = self._fetch_raw(key, system, user, schema)
         output, local_idx, display_quote, err = validate_judgement(raw, claim_text, texts)
@@ -456,7 +477,7 @@ class ClaimJudge:
                     source_sha256=source_sha256,
                     evidence_hash=e_hash,
                     model_id=model_id,
-                    prompt_version=f"{JUDGE_PROMPT_VERSION}-retry",
+                    prompt_version=f"{self.prompt_version}-retry",
                 )
                 raw, from_cache = self._fetch_raw(retry_key, system, user + _RETRY_SUFFIX, schema)
                 output, local_idx, display_quote, err = validate_judgement(raw, claim_text, texts)
@@ -516,7 +537,7 @@ class ClaimJudge:
             degraded_reason=vote.record.degraded_reason,
             votes=votes,
             model_id=model_id,
-            prompt_version=JUDGE_PROMPT_VERSION,
+            prompt_version=self.prompt_version,
         )
 
     def _insufficient(
@@ -539,7 +560,7 @@ class ClaimJudge:
             degraded_reason=degraded_reason,
             votes=votes,
             model_id=model_id,
-            prompt_version=JUDGE_PROMPT_VERSION,
+            prompt_version=self.prompt_version,
         )
 
     def judge(

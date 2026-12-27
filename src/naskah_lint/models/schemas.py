@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -56,15 +56,21 @@ class SourceLocation(BaseModel):
     page_number: int | None = Field(default=None, ge=1)
     char_offset: int | None = Field(default=None, ge=0)
 
-    def describe(self) -> str:
-        """Return a short human-readable location such as 'baris 12 (Pendahuluan)'."""
+    def describe(self, lang: str = "id") -> str:
+        """Return a short human-readable location such as 'baris 12 (Pendahuluan)'.
+
+        ``lang="en"`` gives 'line 12 (Introduction)'; the default stays Indonesian.
+        """
+        line_word, para_word, page_word = (
+            ("line", "paragraph", "p.") if lang == "en" else ("baris", "paragraf", "hlm.")
+        )
         parts: list[str] = []
         if self.line_number is not None:
-            parts.append(f"baris {self.line_number}")
+            parts.append(f"{line_word} {self.line_number}")
         elif self.paragraph_index is not None:
-            parts.append(f"paragraf {self.paragraph_index + 1}")
+            parts.append(f"{para_word} {self.paragraph_index + 1}")
         if self.page_number is not None:
-            parts.append(f"hlm. {self.page_number}")
+            parts.append(f"{page_word} {self.page_number}")
         label = " ".join(parts) if parts else "-"
         if self.section:
             label += f" ({self.section})"
@@ -187,6 +193,8 @@ class AuditReport(BaseModel):
     tool_version: str = "0.2.1"
     document_path: Path
     profile: str = "skripsi"
+    report_lang: Literal["id", "en"] = "id"
+    """Bahasa tampilan laporan (``--report-lang``); mengatur reporter terminal dan HTML."""
     generated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     issues: list[Issue] = Field(default_factory=list)
     summary: AuditSummary = Field(default_factory=AuditSummary)

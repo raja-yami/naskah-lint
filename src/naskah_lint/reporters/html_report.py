@@ -7,7 +7,17 @@ from html import escape
 from pathlib import Path
 
 from naskah_lint.models.schemas import AuditReport, Issue, Severity
-from naskah_lint.reporters.terminal import CATEGORY_LABEL, DISCLAIMER, SEVERITY_LABEL
+from naskah_lint.reporters.i18n import (
+    ABSTAIN_RULE,
+    CATEGORY_LABELS,
+    DISCLAIMERS,
+    SEVERITY_LABELS,
+    localize_issue,
+    localize_note,
+    severity_label,
+    tr,
+)
+from naskah_lint.reporters.terminal import claim_summary_text
 
 _CSS = """
 :root{--ink:#1d2330;--muted:#4a5568;--line:#d7dbe3;--bg:#f7f6f2;--card:#ffffff;
@@ -41,6 +51,24 @@ blockquote.excerpt{margin:.5rem 0;padding:.4rem .75rem;border-left:3px solid var
 background:#fafafa;overflow-wrap:anywhere}
 mark{background:var(--mark);color:inherit;padding:0 .1rem}
 .tip{margin:.5rem 0 0;color:#14532d}
+.sev-abstain{color:#4c2a85;background:#f1ecf8}
+.status{font-weight:600;font-size:.9rem}
+article.issue[data-kind="claim"]{border-left:6px solid var(--info);padding:1rem 1.1rem}
+article.issue[data-verdict="contradicted"]{border-left-color:var(--err)}
+article.issue[data-verdict="partially_supported"]{border-left-color:#b45309}
+article.issue[data-verdict="unsupported"]{border-left-color:var(--info)}
+article.issue[data-verdict="insufficient_evidence"]{border-left-color:#7c4dbd;background:#fbf9fe}
+.claim-part{margin:.7rem 0 0}
+.claim-part h3{margin:0 0 .2rem;font-size:.78rem;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.finding{margin:.1rem 0 0;font-weight:600}
+.srcline{font-size:.9rem;color:var(--muted);margin:.1rem 0 .3rem;overflow-wrap:anywhere}
+.srcline b{color:var(--ink)}
+blockquote.quote{margin:.2rem 0;padding:.45rem .8rem;border-left:3px solid #7c9a6a;background:#f4f8f1;
+overflow-wrap:anywhere}
+.socratic{margin:.8rem 0 0;padding:.65rem .9rem;border-radius:6px;background:#eef6ee;
+border:1px solid #bcd8bc;color:#14532d;font-weight:600}
+.socratic span{display:block;font-size:.78rem;letter-spacing:.06em;text-transform:uppercase;
+font-weight:700;margin-bottom:.15rem}
 .tip b{color:#14532d}
 ul.notes{margin:0;padding-left:1.2rem}
 .empty{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:1rem}
@@ -69,19 +97,29 @@ class HtmlReporter:
 
     def render(self, report: AuditReport) -> str:
         """Return the full HTML document as a string."""
+        lang = report.report_lang
         s = report.summary
+        severity_labels = SEVERITY_LABELS.get(lang, SEVERITY_LABELS["id"])
+        category_labels = CATEGORY_LABELS.get(lang, CATEGORY_LABELS["id"])
+        abstained = sum(1 for i in report.issues if i.rule_id == ABSTAIN_RULE)
         counts = "".join(
-            f"<li><b>{s.by_severity.get(sev.value, 0)}</b>{SEVERITY_LABEL[sev]}</li>"
+            f"<li><b>{s.by_severity.get(sev.value, 0) - (abstained if sev == Severity.INFO else 0)}"
+            f"</b>{severity_labels[sev]}</li>"
             for sev in (Severity.CRITICAL, Severity.ERROR, Severity.WARNING, Severity.INFO)
         )
+        if abstained:
+            counts += f"<li><b>{abstained}</b>ABSTAIN</li>"
         stats = report.metrics.get("sentence_length", {}).get("document")
         stats_row = ""
         if stats and stats.get("sentences"):
-            stats_row = (
-                "<dt>Variasi kalimat</dt><dd>rata-rata "
-                f"{stats['mean_words']} kata, simpangan baku {stats['std_words']} "
-                f"({stats['sentences']} kalimat)</dd>"
+            value = tr(
+                lang,
+                "sentence_var_html",
+                mean=stats["mean_words"],
+                std=stats["std_words"],
+                n=stats["sentences"],
             )
+            stats_row = f"<dt>{tr(lang, 'html_sentence_var')}</dt><dd>{value}</dd>"
         docx_tables_row = ""
         docx_tables = report.metrics.get("docx_tables")
         if isinstance(docx_tables, dict):
@@ -89,9 +127,7 @@ class HtmlReporter:
             complete = int(docx_tables.get("complete", 0))
             partial = int(docx_tables.get("partial", 0))
             failed = int(docx_tables.get("failed", 0))
-            table_text = (
-                f"{complete} dari {total} terbaca lengkap, {partial} parsial, {failed} gagal"
-            )
+            table_text = tr(lang, "docx_tables_value", c=complete, t=total, p=partial, f=failed)
             attention = [
                 item
                 for item in docx_tables.get("attention", [])
@@ -99,100 +135,193 @@ class HtmlReporter:
             ]
             if attention:
                 items = ", ".join(
-                    f"#{int(item['ordinal'])} ({item.get('reason') or 'periksa'})"
+                    f"#{int(item['ordinal'])} ({item.get('reason') or tr(lang, 'docx_check')})"
                     for item in attention
                 )
-                table_text += f"; perlu pemeriksaan manual: tabel {items}"
-            docx_tables_row = f"<dt>Tabel DOCX</dt><dd>{escape(table_text)}</dd>"
+                table_text += tr(lang, "docx_manual", items=items)
+            docx_tables_row = f"<dt>{tr(lang, 'docx_tables')}</dt><dd>{escape(table_text)}</dd>"
         lexical_numbers_row = ""
         if "source_grounding_number_present_lexical" in report.metrics:
             present = int(report.metrics.get("source_grounding_number_present_lexical", 0))
             checked = int(report.metrics.get("source_grounding_number_checked", 0))
             flagged = int(report.metrics.get("source_grounding_number_flagged", 0))
-            lexical_text = (
-                f"{present} dari {checked} unit ({flagged} ditandai; tidak menilai variabel, "
-                "satuan, atau makna)"
+            lexical_text = tr(
+                lang, "lexical_value", present=present, checked=checked, flagged=flagged
             )
             lexical_numbers_row = (
-                f"<dt>Angka ditemukan secara leksikal</dt><dd>{escape(lexical_text)}</dd>"
+                f"<dt>{tr(lang, 'lexical_numbers')}</dt><dd>{escape(lexical_text)}</dd>"
             )
+        claim_text = claim_summary_text(report)
+        claim_row = (
+            f"<dt>{tr(lang, 'claim_summary')}</dt><dd>{escape(claim_text)}</dd>"
+            if claim_text
+            else ""
+        )
         categories = ", ".join(
-            f"{escape(CATEGORY_LABEL.get(name, name))}: {count}"
+            f"{escape(category_labels.get(name, name))}: {count}"
             for name, count in s.by_category.items()
             if count
         )
         issues = report.sorted_issues()
-        body = "".join(self._issue(n, i) for n, i in enumerate(issues, start=1)) or (
-            '<p class="empty">Tidak ada temuan dari pemeriksaan yang tersedia.</p>'
+        body = "".join(self._issue(n, i, lang) for n, i in enumerate(issues, start=1)) or (
+            f'<p class="empty">{tr(lang, "no_findings")}</p>'
         )
         notes = ""
         if report.notes:
-            items = "".join(f"<li>{escape(n)}</li>" for n in report.notes)
-            notes = f'<section aria-labelledby="notes-h"><h2 id="notes-h">Catatan</h2><ul class="notes">{items}</ul></section>'
-
+            items = "".join(f"<li>{escape(localize_note(n, lang))}</li>" for n in report.notes)
+            notes = (
+                f'<section aria-labelledby="notes-h"><h2 id="notes-h">{tr(lang, "notes")}</h2>'
+                f'<ul class="notes">{items}</ul></section>'
+            )
+        title = escape(tr(lang, "html_title", name=report.document_path.name))
+        content = tr(
+            lang,
+            "content_value",
+            words=s.word_count,
+            paras=s.paragraph_count,
+            cites=s.citation_count,
+            bib=s.bibliography_count,
+        )
+        footer_privacy = tr(
+            lang,
+            "html_footer_remote" if report.metrics.get("semantic_remote") is True else "html_footer",
+        )
+        generated = tr(
+            lang,
+            "html_generated_value",
+            when=escape(report.generated_at.strftime("%Y-%m-%d %H:%M UTC")),
+            version=escape(report.tool_version),
+        )
         return f"""<!DOCTYPE html>
-<html lang="id">
+<html lang="{lang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Laporan naskah-lint: {escape(report.document_path.name)}</title>
+<title>{title}</title>
 <style>{_CSS}</style>
 </head>
 <body>
 <header>
-<h1>Laporan audit naskah</h1>
+<h1>{tr(lang, "html_h1")}</h1>
 <p class="sub">{escape(str(report.document_path))}</p>
 </header>
 <main>
 <section aria-labelledby="sum-h">
-<h2 id="sum-h">Ringkasan</h2>
-<ul class="counts" aria-label="Jumlah temuan per tingkat">{counts}</ul>
+<h2 id="sum-h">{tr(lang, "html_summary")}</h2>
+<ul class="counts" aria-label="{tr(lang, "html_counts_label")}">{counts}</ul>
 <dl class="meta">
-<dt>Total temuan</dt><dd>{s.total_issues}</dd>
-<dt>Profil</dt><dd>{escape(report.profile)}</dd>
-<dt>Isi naskah</dt><dd>{s.word_count} kata, {s.paragraph_count} paragraf, {s.citation_count} sitasi di teks, {s.bibliography_count} entri pustaka</dd>
-{f"<dt>Per kategori</dt><dd>{categories}</dd>" if categories else ""}
+<dt>{tr(lang, "total")}</dt><dd>{s.total_issues}</dd>
+<dt>{tr(lang, "profile")}</dt><dd>{escape(report.profile)}</dd>
+<dt>{tr(lang, "html_content")}</dt><dd>{content}</dd>
+{f"<dt>{tr(lang, 'html_by_category')}</dt><dd>{categories}</dd>" if categories else ""}
+{claim_row}
 {stats_row}
 {docx_tables_row}
 {lexical_numbers_row}
-<dt>Dibuat</dt><dd>{escape(report.generated_at.strftime("%Y-%m-%d %H:%M UTC"))} oleh naskah-lint v{escape(report.tool_version)}</dd>
+<dt>{tr(lang, "html_generated")}</dt><dd>{generated}</dd>
 </dl>
 </section>
 <section aria-labelledby="find-h">
-<h2 id="find-h">Daftar temuan</h2>
+<h2 id="find-h">{tr(lang, "html_findings")}</h2>
 {body}
 </section>
 {notes}
 </main>
 <footer>
-<p>{escape(DISCLAIMER)} Laporan ini dibuat di komputer Anda dan tidak mengirim isi naskah ke mana pun.</p>
+<p>{escape(DISCLAIMERS.get(lang, DISCLAIMERS["id"]))} {footer_privacy}</p>
 </footer>
 </body>
 </html>
 """
 
-    def _issue(self, number: int, issue: Issue) -> str:
-        loc = escape(issue.location.describe()) if issue.location else "-"
+    def _issue(self, number: int, issue: Issue, lang: str = "id") -> str:
+        if issue.category.value == "claim_audit" and "status_label" in issue.evidence:
+            return self._claim_card(number, issue, lang)
+        loc = escape(issue.location.describe(lang)) if issue.location else "-"
+        message, suggestion = localize_issue(issue, lang)
         excerpt = ""
         if issue.excerpt:
             matched = issue.evidence.get("matched")
             excerpt = f'<blockquote class="excerpt">{_highlight(issue.excerpt, str(matched) if matched else None)}</blockquote>'
         tip = ""
-        if issue.suggestion:
-            tip = f'<p class="tip"><b>Saran:</b> {escape(" ".join(issue.suggestion.split()))}</p>'
+        if suggestion:
+            tip = f'<p class="tip"><b>{tr(lang, "suggestion")}</b> {escape(" ".join(suggestion.split()))}</p>'
         return (
             '<article class="issue">'
             "<header>"
-            f'<span class="badge sev-{issue.severity.value}">{SEVERITY_LABEL[issue.severity]}</span>'
+            f'<span class="badge sev-{issue.severity.value}">{severity_label(lang, issue)}</span>'
             f'<span class="rule">#{number} &middot; {escape(issue.rule_id)}</span>'
             f'<span class="loc">{loc}</span>'
             "</header>"
-            f'<p class="msg">{escape(issue.message)}</p>{excerpt}{tip}'
+            f'<p class="msg">{escape(message)}</p>{excerpt}{tip}'
             "</article>"
         )
+
+    def _claim_card(self, number: int, issue: Issue, lang: str) -> str:
+        """Kartu ``CLAIM-*``: kalimat penulis, bukti sumber (berkas, halaman, kutipan), pertanyaan."""
+        ev = issue.evidence
+        loc = escape(issue.location.describe(lang)) if issue.location else "-"
+        is_abstain = issue.rule_id == ABSTAIN_RULE
+        badge_class = "sev-abstain" if is_abstain else f"sev-{issue.severity.value}"
+        parts = [
+            f'<article class="issue" data-kind="claim" data-verdict="{escape(str(ev.get("verdict", "")))}">',
+            "<header>",
+            f'<span class="badge {badge_class}">{severity_label(lang, issue)}</span>',
+            f'<span class="status">{escape(str(ev.get("status_label", "")))}</span>',
+            f'<span class="rule">#{number} &middot; {escape(issue.rule_id)}</span>',
+            f'<span class="loc">{loc}</span>',
+            "</header>",
+        ]
+        if ev.get("finding"):
+            parts.append(f'<p class="finding">{escape(str(ev["finding"]))}</p>')
+        if issue.excerpt:
+            parts.append(
+                f'<div class="claim-part"><h3>{tr(lang, "your_sentence")}</h3>'
+                f'<blockquote class="excerpt">{escape(issue.excerpt)}</blockquote></div>'
+            )
+        source_file = ev.get("source_file")
+        quote = ev.get("quote")
+        if source_file or quote:
+            pages = _page_text(ev.get("page_start"), ev.get("page_end"), lang)
+            src = f"<b>{escape(Path(str(source_file)).name)}</b>" if source_file else ""
+            if pages:
+                src += f" &middot; {escape(pages)}"
+            block = f'<div class="claim-part"><h3>{tr(lang, "source_evidence")}</h3>'
+            if src:
+                block += f'<p class="srcline">{src}</p>'
+            block += (
+                f'<blockquote class="quote">&ldquo;{escape(str(quote))}&rdquo;</blockquote>'
+                if quote
+                else f'<p class="srcline">{tr(lang, "no_quote")}</p>'
+            )
+            parts.append(block + "</div>")
+        why = ev.get("reason") or ev.get("abstain_text")
+        if ev.get("abstain_text") and ev.get("abstain_reason") != "insufficient_evidence":
+            why = ev["abstain_text"]
+        if why:
+            parts.append(
+                f'<div class="claim-part"><h3>{tr(lang, "why")}</h3><p class="msg">{escape(str(why))}</p></div>'
+            )
+        question = ev.get("socratic_question") or issue.suggestion
+        if question:
+            parts.append(
+                f'<div class="socratic"><span>{tr(lang, "question")}</span>'
+                f"{escape(' '.join(str(question).split()))}</div>"
+            )
+        parts.append("</article>")
+        return "".join(parts)
 
     def write(self, report: AuditReport, output_path: Path) -> Path:
         """Render and save a standalone HTML audit report."""
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(self.render(report), encoding="utf-8")
         return output_path
+
+
+def _page_text(start: object, end: object, lang: str) -> str:
+    if not isinstance(start, int):
+        return ""
+    word = "hlm." if lang == "id" else ("p." if end in {None, start} else "pp.")
+    if isinstance(end, int) and end != start:
+        return f"{word} {start}-{end}"
+    return f"{word} {start}"

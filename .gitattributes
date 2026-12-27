@@ -3,3 +3,5 @@ tests/fixtures/**/*.txt text eol=lf
 tests/fixtures/**/*.json text eol=lf
 tests/fixtures/**/*.docx binary
 tests/fixtures/**/*.pdf binary
+# PDF sintetis demo harus tetap byte-identik (offset xref); jangan konversi akhir baris.
+demo/refs/*.pdf binary
