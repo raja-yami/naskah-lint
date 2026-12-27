@@ -66,7 +66,8 @@ def test_explicit_rules_dir_beats_local_and_packaged(
 
 
 @pytest.mark.skipif(
-    importlib.util.find_spec("setuptools") is None, reason="setuptools tidak terpasang"
+    importlib.util.find_spec("setuptools") is None or importlib.util.find_spec("wheel") is None,
+    reason="setuptools/wheel tidak terpasang (build tanpa isolasi butuh keduanya)",
 )
 def test_built_wheel_bundles_rules_and_runs_outside_repo(tmp_path: Path) -> None:
     """Build a wheel, unpack it, and run `check` from an unrelated folder with no --rules-dir."""

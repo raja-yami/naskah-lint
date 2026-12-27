@@ -29,7 +29,13 @@ jobs:
 
       - name: Validate YAML rule files
         run: |
-          python -c "import pathlib, yaml; [yaml.safe_load(p.read_text(encoding='utf-8')) for p in pathlib.Path('rules').rglob('*.yaml')]"
+          python -c "import pathlib, yaml; files = sorted(pathlib.Path('src/naskah_lint/rules').rglob('*.yaml')); assert files, 'tidak ada berkas aturan YAML'; [yaml.safe_load(p.read_text(encoding='utf-8')) for p in files]; print(len(files), 'berkas YAML valid')"
+
+      - name: Build wheel and verify bundled rules
+        run: |
+          pip install build
+          python -m build --wheel --outdir dist-check
+          python -c "import glob, zipfile; z = zipfile.ZipFile(glob.glob('dist-check/*.whl')[0]); n = [x for x in z.namelist() if x.startswith('naskah_lint/rules/') and x.endswith('.yaml')]; print(len(n), 'YAML di wheel'); assert len(n) >= 9"
 
       - name: Run Ruff linter
         run: ruff check src tests
