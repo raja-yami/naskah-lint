@@ -30,6 +30,10 @@ htmlcov/
 .cache/
 naskah-report*.html
 naskah-report*.json
+# Keluaran demo/laporan buatan pengguna di akar repo (jangan ikut ter-commit)
+demo_report.*
+/report.html
+/report.json
 
 # Privasi naskah & referensi pribadi mahasiswa
 # Jangan pernah tanpa sengaja meng-commit draf tugas, makalah, skripsi, atau PDF jurnal pribadi ke GitHub!
