@@ -216,6 +216,14 @@ def check(
         "--semantic-db",
         help="Path cache SQLite vonis semantik (dipakai bersama --semantic).",
     ),
+    report_lang: str = typer.Option(
+        "id",
+        "--report-lang",
+        help=(
+            "Bahasa tampilan laporan terminal dan HTML: 'id' (bawaan) atau 'en'. Dengan 'en', "
+            "temuan CLAIM-* juga memakai prompt penilai berbahasa Inggris (cjv3-en)."
+        ),
+    ),
 ) -> None:
     """Audit naskah: anti-AI slop, sinkronisasi sitasi, audit draf mandiri, dan bibliografi."""
     if not manuscript.is_file():
@@ -225,6 +233,9 @@ def check(
         err_console.print("[red]Error:[/red] --lang harus 'auto', 'id', atau 'en'.")
         raise typer.Exit(code=1)
 
+    if report_lang not in {"id", "en"}:
+        err_console.print("[red]Error:[/red] --report-lang harus 'id' atau 'en'.")
+        raise typer.Exit(code=1)
     if semantic_provider not in {"ollama", "openai"}:
         err_console.print("[red]Error:[/red] --semantic-provider harus 'ollama' atau 'openai'.")
         raise typer.Exit(code=1)
@@ -252,7 +263,8 @@ def check(
         raise typer.Exit(code=1)
 
     def progress(done: int, total: int, name: str) -> None:
-        err_console.print(f"[dim]({done}/{total}) mengindeks {escape(name)}[/dim]")
+        verb = "indexing" if report_lang == "en" else "mengindeks"
+        err_console.print(f"[dim]({done}/{total}) {verb} {escape(name)}[/dim]")
 
     try:
         _document, report = run_check(
@@ -268,6 +280,7 @@ def check(
             refs_index_db=refs_index_db,
             on_refs_progress=progress,
             semantic=semantic_options,
+            report_lang=report_lang,
         )
     except FileNotFoundError as exc:
         available = ", ".join(list_profiles(resolve_rules_dir(rules_dir))) or "-"
@@ -290,10 +303,12 @@ def check(
 
     if html is not None:
         HtmlReporter().write(report, html)
-        console.print(f"Laporan HTML disimpan di: [bold]{html}[/bold]")
+        label = "HTML report saved to" if report_lang == "en" else "Laporan HTML disimpan di"
+        console.print(f"{label}: [bold]{html}[/bold]")
     if json_path is not None:
         JsonReporter().write(report, json_path)
-        console.print(f"Laporan JSON disimpan di: [bold]{json_path}[/bold]")
+        label = "JSON report saved to" if report_lang == "en" else "Laporan JSON disimpan di"
+        console.print(f"{label}: [bold]{json_path}[/bold]")
 
 
 @app.command("verify-refs")

@@ -97,6 +97,8 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 "src/naskah_lint/cli.py" = ["B008"]
 # Templat HTML/CSS inline dan string fixture uji memang panjang.
 "src/naskah_lint/reporters/html_report.py" = ["E501"]
+# Tabel string UI dua bahasa memang panjang.
+"src/naskah_lint/reporters/i18n.py" = ["E501"]
 "tests/*" = ["E501"]
 
 [tool.mypy]

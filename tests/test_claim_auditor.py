@@ -142,6 +142,7 @@ def _run(
         refs_index_db=tmp_path / "refs.sqlite",
         semantic=SemanticOptions(db_path=tmp_path / "semantic.sqlite", **options),
         llm_client=client,
+        report_lang="en",
     )
     return report
 
@@ -229,7 +230,7 @@ def test_ambiguous_citation_key_abstains_with_disambiguation_question(tmp_path: 
     _doc, report = run_check(
         manuscript, "makalah", None, "en", cache_db=tmp_path / "c.sqlite3", refs_dir=refs,
         refs_index_db=tmp_path / "refs.sqlite", llm_client=client,
-        semantic=SemanticOptions(db_path=tmp_path / "sem.sqlite"),
+        semantic=SemanticOptions(db_path=tmp_path / "sem.sqlite"), report_lang="en",
     )  # fmt: skip
     (issue,) = _claims(report)
     assert issue.rule_id == "CLAIM-000"
@@ -289,7 +290,7 @@ def test_unhealthy_server_abstains_without_any_llm_call(tmp_path: Path) -> None:
     assert issue.rule_id == "CLAIM-000"
     assert issue.evidence["abstain_reason"] == "llm_unavailable"
     assert client.calls == 0
-    assert any("tidak bisa dipakai" in n for n in report.notes)
+    assert any("could not be used" in n for n in report.notes)
 
 
 def test_remote_endpoint_is_rejected_without_opt_in() -> None:

@@ -48,7 +48,14 @@ naskah-lint check tests/fixtures/sample_slop.md --profile makalah --html report.
 ### 3. Run Full Evidence-First Audit + AI Socratic Coach (`--semantic`)
 Indexes your local reference PDFs into SQLite (FTS5/BM25), verifies quotes/numbers against source PDFs, and runs the AI Socratic coach on cited claims:
 
-<!-- TODO(sprint): Milestone 3 menambah --report-lang en dan demo/; Milestone 4 mengganti perintah ini dengan perintah demo nyata. -->
+<!-- TODO(sprint): Milestone 4 mengganti contoh keluaran dengan keluaran nyata dari demo/. -->
+Reproducible demo (English draft + two synthetic source PDFs in `demo/`; see `demo/README.md`):
+
+```bash
+naskah-lint check demo/sample_paper_en.md --profile makalah --refs-dir demo/refs \
+  --semantic --semantic-model llama3.1:8b --report-lang en --html demo_report.html
+```
+
 Local model (default, nothing leaves your machine):
 
 ```bash
@@ -66,7 +73,7 @@ naskah-lint check my_paper.md --refs-dir refs --semantic \
   --html report.html --json report.json
 ```
 
-`--semantic` options: `--semantic-provider` (`ollama` default, or `openai`), `--semantic-model`, `--semantic-base-url`, `--semantic-allow-remote` (required for any non-localhost endpoint), `--max-claims` (default 10), `--semantic-timeout` (seconds per call, default 30), `--semantic-db`. Without `--semantic` there are zero LLM calls. Findings: `CLAIM-001` contradicted (WARNING), `CLAIM-002` unsupported (INFO), `CLAIM-003` partially supported (INFO), `CLAIM-000` `ABSTAIN (Insufficient Evidence)` (INFO; also used for ambiguous sources, timeouts and endpoint failures). Each finding carries the source file, page range, a verbatim source quote when available, and a Socratic question that asks you to check the source yourself.
+`--semantic` options: `--semantic-provider` (`ollama` default, or `openai`), `--semantic-model`, `--semantic-base-url`, `--semantic-allow-remote` (required for any non-localhost endpoint), `--max-claims` (default 10), `--semantic-timeout` (seconds per call, default 30), `--semantic-db`. `--report-lang en` (default `id`) switches the terminal and HTML report to English and makes the judge answer in English (prompt variant `cjv3-en`, cached separately from the Indonesian `cjv3`). Without `--semantic` there are zero LLM calls. Findings: `CLAIM-001` contradicted (WARNING), `CLAIM-002` unsupported (INFO), `CLAIM-003` partially supported (INFO), `CLAIM-000` `ABSTAIN (Insufficient Evidence)` (INFO; also used for ambiguous sources, timeouts and endpoint failures). Each finding carries the source file, page range, a verbatim source quote when available, and a Socratic question that asks you to check the source yourself.
 
 **Expected Output:**
 - Terminal summary (`Rich`) listing `ERROR`, `WARNING`, `INFO`, and `ABSTAIN` items with exact line/paragraph/page locations.

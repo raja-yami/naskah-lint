@@ -121,6 +121,7 @@ def run_check(
     on_refs_progress: ProgressCallback | None = None,
     semantic: SemanticOptions | None = None,
     llm_client: LlmClient | None = None,
+    report_lang: str = "id",
 ) -> tuple[Document, AuditReport]:
     """Parse `path` and run all implemented analyzers for the given profile.
 
@@ -129,6 +130,8 @@ def run_check(
     LLM. Klien dibangun di awal run, sehingga endpoint non-localhost tanpa
     ``allow_remote`` ditolak sebelum pekerjaan lain berjalan (``SemanticConfigError``).
     ``llm_client`` menyuntikkan klien siap pakai (tes); klien itu tidak ditutup di sini.
+    ``report_lang`` (``--report-lang``, ``id``/``en``) mengatur bahasa tampilan temuan ``CLAIM-*``
+    dan varian prompt penilai (``cjv3`` atau ``cjv3-en``); reporter memakainya untuk UI.
 
     ``refs_dir`` (``--refs-dir``) mengaktifkan ``source_grounding`` (``GROUND-003`` kutipan
     langsung, ``GROUND-004`` angka) dan ``similarity`` (``SIM-002`` kemiripan teks lokal):
@@ -258,16 +261,13 @@ def run_check(
 
     semantic_ran = False
     if semantic is not None and refs_dir is None:
-        notes.append(
-            "--semantic butuh --refs-dir (folder PDF sumber): audit klaim dilewati dan tidak ada "
-            "panggilan LLM yang dibuat."
-        )
+        notes.append(_semantic_needs_refs_note(report_lang))
     elif semantic is not None and semantic_client is not None and refs_dir is not None:
         try:
             issues.extend(
                 _run_semantic_checks(
                     document, config, refs_dir, refs_index_db, semantic, semantic_client,
-                    notes, metrics,
+                    notes, metrics, report_lang,
                 )
             )
             semantic_ran = True
@@ -291,6 +291,7 @@ def run_check(
         tool_version=__version__,
         document_path=path,
         profile=config.name,
+        report_lang="en" if report_lang == "en" else "id",
         issues=issues,
         notes=notes,
         metrics=metrics,
@@ -396,8 +397,61 @@ def _run_refs_checks(
     return found
 
 
+def _semantic_needs_refs_note(lang: str) -> str:
+    if lang == "en":
+        return (
+            "--semantic needs --refs-dir (a folder of source PDFs): the claim audit was skipped "
+            "and no LLM call was made."
+        )
+    return (
+        "--semantic butuh --refs-dir (folder PDF sumber): audit klaim dilewati dan tidak ada "
+        "panggilan LLM yang dibuat."
+    )
+
+
+def _semantic_active_note(
+    lang: str, client: LlmClient, options: SemanticOptions, host: str, is_local: bool
+) -> str:
+    if lang == "en":
+        where = (
+            "local (no manuscript text or PDF content leaves this machine)"
+            if is_local
+            else f"REMOTE at {host} (claim sentences and PDF excerpts are sent to that server)"
+        )
+        return (
+            f"--semantic active: model '{client.model}' ({client.provider}), {where}. Max "
+            f"{options.max_claims} claims, {options.timeout:g} s time limit per call. CLAIM-* "
+            "findings are questions that help you check the source yourself, not verdicts; "
+            "ABSTAIN means the checker chose not to judge."
+        )
+    where = (
+        "lokal (tidak ada data naskah atau PDF yang keluar dari mesin ini)"
+        if is_local
+        else f"REMOTE di {host} (kalimat klaim dan potongan PDF sumber dikirim ke server itu)"
+    )
+    return (
+        f"--semantic aktif: model '{client.model}' ({client.provider}), {where}. Maks. "
+        f"{options.max_claims} klaim, batas waktu {options.timeout:g} detik per panggilan. "
+        "Temuan CLAIM-* adalah pertanyaan untuk memeriksa sumber sendiri, bukan vonis; "
+        "ABSTAIN berarti alat memilih tidak menilai."
+    )
+
+
+def _semantic_unavailable_note(lang: str, detail: str) -> str:
+    extra = f": {detail}" if detail else ""
+    if lang == "en":
+        return (
+            f"The LLM server or model could not be used{extra}. Every claim with retrieved "
+            "evidence is reported as ABSTAIN without any LLM call."
+        )
+    return (
+        f"Server atau model LLM tidak bisa dipakai{extra}. Semua klaim berbukti dilaporkan "
+        "ABSTAIN tanpa panggilan LLM."
+    )
+
+
 def _build_semantic_client(options: SemanticOptions) -> LlmClient:
-    """Bangun klien LLM dari ``options`` (impor malas). Endpoint remote butuh ``allow_remote``.
+    """Bangun klien LLM dari ``options`` (impor malas); remote butuh ``allow_remote``.
 
     Kunci API hanya dibaca dari env ``NASKAH_LINT_LLM_API_KEY`` oleh ``build_client``.
     """
@@ -450,6 +504,7 @@ def _run_semantic_checks(
     client: LlmClient,
     notes: list[str],
     metrics: dict[str, Any],
+    report_lang: str = "id",
 ) -> list[Issue]:
     """Jalankan ``ClaimAuditor`` (``CLAIM-*``) atas indeks ``refs_dir`` (impor LLM malas di sini).
 
@@ -477,32 +532,19 @@ def _run_semantic_checks(
         return []
 
     host, is_local = _client_host(client)
-    where = (
-        "lokal (tidak ada data naskah atau PDF yang keluar dari mesin ini)"
-        if is_local
-        else f"REMOTE di {host} (kalimat klaim dan potongan PDF sumber dikirim ke server itu)"
-    )
-    notes.append(
-        f"--semantic aktif: model '{client.model}' ({client.provider}), {where}. Maks. "
-        f"{options.max_claims} klaim, batas waktu {options.timeout:g} detik per panggilan. "
-        "Temuan CLAIM-* adalah pertanyaan untuk memeriksa sumber sendiri, bukan vonis; "
-        "ABSTAIN berarti alat memilih tidak menilai."
-    )
+    notes.append(_semantic_active_note(report_lang, client, options, host, is_local))
 
     health = client.health()
     llm_available = health.usable
     if not llm_available:
-        detail = f": {health.detail}" if health.detail else ""
-        notes.append(
-            f"Server atau model LLM tidak bisa dipakai{detail}. Semua klaim berbukti dilaporkan "
-            "ABSTAIN tanpa panggilan LLM."
-        )
+        notes.append(_semantic_unavailable_note(report_lang, health.detail))
 
+    lang = "en" if report_lang == "en" else "id"
     cache = SemanticCache(options.db_path)
     translator = LlmQueryTranslator(client, cache)
     retriever = LexicalRetriever(index, translator=translator)
-    judge = ClaimJudge(client, cache)
-    auditor = ClaimAuditor(index, resolver, retriever, judge)
+    judge = ClaimJudge(client, cache, reason_lang=lang)
+    auditor = ClaimAuditor(index, resolver, retriever, judge, report_lang=lang)
     found = auditor.analyze(
         document, config, max_claims=options.max_claims, llm_available=llm_available
     )
@@ -511,6 +553,7 @@ def _run_semantic_checks(
     metrics["semantic_model"] = client.model_id
     metrics["semantic_remote"] = not is_local
     metrics["semantic_translate_calls"] = translator.stats["llm_calls"]
+    metrics["semantic_prompt_version"] = judge.prompt_version
     return found
 
 

@@ -47,6 +47,9 @@ naskah-report*.json
 # Jangan taruh naskah atau PDF asli di tests/fixtures/ (hanya file sintetis buatan sendiri).
 !/tests/fixtures/
 !/tests/fixtures/**
+# PDF sintetis demo (teks fiktif buatan sendiri, dibuat oleh demo/make_demo_pdfs.py).
+!/demo/refs/
+!/demo/refs/*.pdf
 
 # Environment variables & secrets (misalnya API key BYOK opsional)
 .env

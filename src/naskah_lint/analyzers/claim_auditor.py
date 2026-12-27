@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from naskah_lint.analyzers.claim_retrieval import Evidence, Retriever, claim_language
+from naskah_lint.analyzers.claim_retrieval import Evidence, Retriever
 from naskah_lint.analyzers.claim_triage import (
     ClaimCandidate,
     SourceRef,
@@ -286,6 +286,7 @@ class ClaimAuditor:
         *,
         top_k: int = DEFAULT_TOP_K,
         max_docs_per_claim: int = MAX_DOCS_PER_CLAIM,
+        report_lang: str = "id",
     ) -> None:
         self.index = index
         self.resolver = resolver
@@ -293,6 +294,8 @@ class ClaimAuditor:
         self.judge = judge
         self.top_k = top_k
         self.max_docs_per_claim = max_docs_per_claim
+        # Bahasa tampilan (pesan, label, pertanyaan); penilai memakai varian prompt yang sama.
+        self.report_lang = report_lang if report_lang in _STATUS_LABEL else "id"
         self.last_notes: list[str] = []
         self.last_metrics: dict[str, Any] = {}
         self._llm_down = False
@@ -345,10 +348,16 @@ class ClaimAuditor:
             )
         skipped = len(triage.source_unavailable) - len(ambiguous)
         if skipped > 0:
-            self.last_notes.append(
-                f"claim_auditor: {skipped} kalimat bersitasi dilewati karena PDF sumbernya tidak "
-                "ada di ./refs/ atau tidak bisa dibaca (lihat GROUND-003/GROUND-004)."
-            )
+            if self.report_lang == "en":
+                self.last_notes.append(
+                    f"claim_auditor: {skipped} cited sentence(s) skipped because the source PDF "
+                    "is not in ./refs/ or could not be read (see GROUND-003/GROUND-004)."
+                )
+            else:
+                self.last_notes.append(
+                    f"claim_auditor: {skipped} kalimat bersitasi dilewati karena PDF sumbernya "
+                    "tidak ada di ./refs/ atau tidak bisa dibaca (lihat GROUND-003/GROUND-004)."
+                )
 
         findings.sort(key=lambda item: item[0])
         stats = self.judge.stats
@@ -435,9 +444,7 @@ class ClaimAuditor:
     # ---- pembuatan temuan -------------------------------------------------------------------
 
     def _issue(self, document: Document, claim: ClaimCandidate, outcome: _Outcome) -> Issue:
-        lang = claim_language(claim)
-        if lang not in {"id", "en"}:
-            lang = document.language if document.language in {"id", "en"} else "id"
+        lang = self.report_lang
         verdict = outcome.verdict
         rule_id, severity = _VERDICT_RULE[verdict]
         label = _STATUS_LABEL[lang][verdict]
@@ -455,11 +462,18 @@ class ClaimAuditor:
             src_short = f"{src_short}, {pages}"
         question = self._question(lang, verdict, issue_type, outcome.abstain_reason, src_short)
 
-        lines = [f"[{label}] {_FINDING_HEAD[lang][verdict]}"]
+        head = _FINDING_HEAD[lang][verdict]
+        model_reason = pair.reason if pair is not None and pair.reason else None
+        lines = [f"[{label}] {head}"]
+        abstain_text: str | None = None
         if outcome.abstain_reason is not None:
-            lines.append(_ABSTAIN_REASON[lang][outcome.abstain_reason])
-        elif pair is not None and pair.reason and lang == "id":
-            lines.append(pair.reason)
+            abstain_text = _ABSTAIN_REASON[lang][outcome.abstain_reason]
+            # Alasan model (varian prompt sesuai bahasa laporan) lebih informatif bila ada.
+            if outcome.abstain_reason == "insufficient_evidence" and model_reason:
+                abstain_text = model_reason
+            lines.append(abstain_text)
+        elif model_reason:
+            lines.append(model_reason)
         if file_name:
             where = f"{'Sumber' if lang == 'id' else 'Source'}: {file_name}"
             lines.append(f"{where}, {pages}" if pages else where)
@@ -486,7 +500,9 @@ class ClaimAuditor:
             "page_start": page_start,
             "page_end": page_end,
             "quote": quote,
-            "reason": pair.reason if pair is not None and pair.reason else None,
+            "reason": model_reason,
+            "finding": head,
+            "abstain_text": abstain_text,
             "abstain_reason": outcome.abstain_reason,
             "degraded_reason": pair.degraded_reason if pair is not None else None,
             "socratic_question": question,
