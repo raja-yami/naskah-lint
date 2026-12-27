@@ -1,12 +1,12 @@
-# Panduan Penulisan & Aturan YAML (`rules/`)
+# Panduan Penulisan & Aturan YAML (`src/naskah_lint/rules/`)
 
-Aturan deteksi kualitas tulisan di `naskah-lint` disimpan dalam file YAML di folder `rules/` agar mudah dibaca dan dikontribusikan oleh mahasiswa maupun dosen tanpa perlu menyentuh kode Python.
+Aturan deteksi kualitas tulisan di `naskah-lint` disimpan dalam file YAML di folder `src/naskah_lint/rules/` (dikemas ke dalam wheel; dibaca lewat `importlib.resources`) agar mudah dibaca dan dikontribusikan oleh mahasiswa maupun dosen tanpa perlu menyentuh kode Python.
 
 ## Struktur Direktori Aturan
 
-- `rules/id/`: Aturan khusus Bahasa Indonesia (`ai_slop_phrases.yaml`, `rigid_transitions.yaml`, `formatting_signals.yaml`) dan `grounding_signals.yaml` (audit draf mandiri).
-- `rules/en/`: Aturan untuk abstrak atau naskah Bahasa Inggris (`ai_slop_phrases.yaml`, `grounding_signals.yaml`).
-- `rules/profiles/`: Profil bawaan menurut jenis karya ilmiah (`laporan_praktikum.yaml`, `makalah.yaml`, `skripsi.yaml`).
+- `src/naskah_lint/rules/id/`: Aturan khusus Bahasa Indonesia (`ai_slop_phrases.yaml`, `rigid_transitions.yaml`, `formatting_signals.yaml`) dan `grounding_signals.yaml` (audit draf mandiri).
+- `src/naskah_lint/rules/en/`: Aturan untuk abstrak atau naskah Bahasa Inggris (`ai_slop_phrases.yaml`, `grounding_signals.yaml`).
+- `src/naskah_lint/rules/profiles/`: Profil bawaan menurut jenis karya ilmiah (`laporan_praktikum.yaml`, `makalah.yaml`, `skripsi.yaml`).
 
 ## Skema Entri Aturan
 
@@ -27,7 +27,7 @@ Setiap entri dalam daftar `rules:` umumnya memiliki field berikut:
 
 ## Aturan Audit Draf Mandiri (`grounding_signals.yaml`, v0.2a)
 
-File `rules/id/grounding_signals.yaml` dan `rules/en/grounding_signals.yaml` bukan aturan slop. File ini dimuat lewat `grounding_rule_files` di profil (bukan `enabled_rule_files`) dan memakai skema sendiri (`GroundingRuleFile`):
+File `rules/id/grounding_signals.yaml` dan `rules/en/grounding_signals.yaml` (di bawah `src/naskah_lint/`) bukan aturan slop. File ini dimuat lewat `grounding_rule_files` di profil (bukan `enabled_rule_files`) dan memakai skema sendiri (`GroundingRuleFile`):
 
 ```yaml
 version: "1.0"

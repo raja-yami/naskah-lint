@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import atexit
 import re
+import shutil
+import tempfile
+from importlib import resources
+from importlib.resources.abc import Traversable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -235,14 +240,44 @@ def load_grounding_patterns(
     return patterns
 
 
+def packaged_rules_dir() -> Path:
+    """Return the default rules directory bundled inside the installed package.
+
+    Dibaca lewat `importlib.resources` agar berfungsi untuk instalasi wheel maupun editable.
+    """
+    resource = resources.files("naskah_lint").joinpath("rules")
+    if isinstance(resource, Path):
+        return resource
+    # Fallback untuk loader non-filesystem (mis. zipimport): ekstrak ke folder sementara.
+    return _extract_packaged_rules(resource)
+
+
+def _extract_packaged_rules(resource: Traversable) -> Path:
+    """Copy bundled rules from a non-filesystem resource into a temp dir cleaned at exit."""
+    temp_root = Path(tempfile.mkdtemp(prefix="naskah-lint-rules-"))
+    atexit.register(shutil.rmtree, temp_root, ignore_errors=True)
+
+    def copy(node: Traversable, target: Path) -> None:
+        target.mkdir(parents=True, exist_ok=True)
+        for child in node.iterdir():
+            if child.is_dir():
+                copy(child, target / child.name)
+            elif child.name.endswith(".yaml"):
+                (target / child.name).write_bytes(child.read_bytes())
+
+    copy(resource, temp_root)
+    return temp_root
+
+
 def resolve_rules_dir(explicit: Path | None = None) -> Path:
-    """Find the rules directory: explicit path, ./rules, then the source checkout."""
+    """Find the rules directory.
+
+    Prioritas: `--rules-dir` eksplisit, lalu `./rules` di folder kerja (bila berisi `profiles/`),
+    lalu aturan bawaan yang dikemas di dalam package.
+    """
     if explicit is not None:
         return explicit
     cwd_rules = Path("rules")
     if (cwd_rules / "profiles").is_dir():
         return cwd_rules
-    checkout_rules = Path(__file__).resolve().parents[2] / "rules"
-    if (checkout_rules / "profiles").is_dir():
-        return checkout_rules
-    return cwd_rules
+    return packaged_rules_dir()

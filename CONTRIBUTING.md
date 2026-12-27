@@ -6,7 +6,7 @@ Terima kasih sudah tertarik membantu membangun `naskah-lint`! Proyek ini terbuka
 
 Anda tidak harus mengerti Python untuk berkontribusi:
 
-1. Buka folder `rules/id/` atau `rules/en/`.
+1. Buka folder `src/naskah_lint/rules/id/` atau `src/naskah_lint/rules/en/`.
 2. Tambahkan frasa klise AI yang sering Anda temui di draf tugas/skripsi ke `ai_slop_phrases.yaml` dengan `id` baru yang berurutan, `description`, dan `suggestion` yang jelas.
 3. Atau kirim usulan lewat GitHub Issue menggunakan template **Usulan Aturan Anti-Slop Baru** (`.github/ISSUE_TEMPLATE/new_slop_rule.md`).
 

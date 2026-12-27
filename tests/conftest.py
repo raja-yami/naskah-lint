@@ -18,7 +18,7 @@ _OMML = (
 
 @pytest.fixture
 def rules_dir() -> Path:
-    return REPO_ROOT / "rules"
+    return REPO_ROOT / "src" / "naskah_lint" / "rules"
 
 
 @pytest.fixture

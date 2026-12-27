@@ -3,7 +3,7 @@
 `naskah-lint` memakai arsitektur **4-layer pipeline** agar setiap tahap pemrosesan naskah terpisah, mudah diuji, dan 100% lokal secara bawaan (*local-first*).
 
 ```text
-Naskah (.md / .docx / .pdf) + rules/*.yaml    (.tex dan ./refs/*.pdf: roadmap)
+Naskah (.md / .docx / .pdf) + rules/*.yaml (dikemas di src/naskah_lint/rules/)    (.tex dan ./refs/*.pdf: roadmap)
                         |
                         v
         [ Layer 1: Parsers (parsers/) ]

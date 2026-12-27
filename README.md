@@ -105,7 +105,7 @@ Manuscript (.md/.docx/.pdf)
 ```text
 naskah-lint/
 ├── docs/               # Architecture, limitations, and full Indonesian README
-├── rules/              # Bundled YAML style & grounding rules (id/, en/, profiles/)
+├── src/naskah_lint/rules/  # Bundled YAML style & grounding rules (id/, en/, profiles/), shipped as package data
 ├── src/naskah_lint/    # Parsers, analyzers, SQLite FTS5/BM25 storage, LLM client, reporters
 ├── scripts/            # Evaluation & multi-corpus helper scripts
 └── tests/              # 1,006+ unit tests & fixtures

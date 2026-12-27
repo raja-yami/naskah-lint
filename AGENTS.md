@@ -41,7 +41,7 @@ Selain `README.md`, periksa juga apakah dokumen pendukung di `docs/` (`docs/arch
    - Bertanggung jawab mengekstrak teks, struktur bagian (heading/paragraf/halaman), sitasi in-text, dan daftar pustaka dari dokumen (`.docx`, `.pdf`, `.tex`, `.md`) menjadi model `Document` terstandarisasi (`src/naskah_lint/models/schemas.py`).
 2. **Layer 2 — Analyzers (`src/naskah_lint/analyzers/`)**
    - Memproses `Document` (dan koleksi PDF lokal di `./refs/` bila relevan) untuk menghasilkan daftar `Issue`:
-     - `slop_linter`: mendeteksi frasa klise AI, transisi kaku, sinyal pemformatan, dan variasi panjang kalimat (burstiness) berdasarkan aturan YAML di `rules/`.
+     - `slop_linter`: mendeteksi frasa klise AI, transisi kaku, sinyal pemformatan, dan variasi panjang kalimat (burstiness) berdasarkan aturan YAML bawaan di `src/naskah_lint/rules/` (dikemas sebagai package data dan dibaca lewat `importlib.resources`).
      - `citation_sync`: memeriksa sinkronisasi sitasi in-text dengan daftar pustaka.
      - `bib_verifier`: memverifikasi eksistensi DOI/judul/penulis ke API terbuka Crossref & OpenAlex (opsional online, dengan cache lokal).
      - `source_grounding`: memverifikasi kutipan langsung, angka, dan rumus terhadap file PDF asli di folder `./refs/`.
@@ -61,5 +61,5 @@ Selain `README.md`, periksa juga apakah dokumen pendukung di `docs/` (`docs/arch
 - Gunakan **Pydantic v2** (`BaseModel`, `Field`, `ConfigDict`) untuk seluruh skema inti di `models/schemas.py` dan konfigurasi di `config.py`.
 - Pisahkan logika bisnis dari lapisan CLI (`cli.py` hanya memvalidasi argumen, memanggil konfigurasi/pipeline, dan memanggil reporter).
 - Tulis docstring singkat dan jelas pada setiap modul, kelas, dan fungsi publik.
-- Pastikan seluruh aturan YAML di `rules/` tervalidasi menggunakan `yaml.safe_load` dan memiliki `id` unik serta contoh perbaikan (`suggestion`) yang konstruktif.
+- Pastikan seluruh aturan YAML di `src/naskah_lint/rules/` tervalidasi menggunakan `yaml.safe_load` dan memiliki `id` unik serta contoh perbaikan (`suggestion`) yang konstruktif.
 - Tambahkan atau perbarui unit test di `tests/` setiap kali menambah atau mengubah parser, analyzer, atau skema data.

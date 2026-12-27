@@ -73,7 +73,7 @@ Agar ekspektasi tetap realistis dan jujur secara akademik, berikut batas kemampu
 
 | Aspek | Yang BISA Dilakukan (`naskah-lint`) | Yang TIDAK BISA Dilakukan (Disclaimer Keterbatasan) |
 | --- | --- | --- |
-| **Gaya Bahasa & Pola AI** | Mendeteksi frasa klise terjemahan AI, transisi kaku beruntun, sinyal format (*em dash* berlebih, daftar poin berlabel tebal), dan pola panjang kalimat seragam pada naskah Bahasa Indonesia & Inggris lewat aturan YAML di `rules/`. | **Tidak bisa menjamin skor 0% pada detektor AI komersial** (seperti Turnitin AI Writing atau GPTZero), karena detektor tersebut bersifat probabilistik dan sering memicu *false positive* pada tulisan formal manusia. |
+| **Gaya Bahasa & Pola AI** | Mendeteksi frasa klise terjemahan AI, transisi kaku beruntun, sinyal format (*em dash* berlebih, daftar poin berlabel tebal), dan pola panjang kalimat seragam pada naskah Bahasa Indonesia & Inggris lewat aturan YAML bawaan di `src/naskah_lint/rules/`. | **Tidak bisa menjamin skor 0% pada detektor AI komersial** (seperti Turnitin AI Writing atau GPTZero), karena detektor tersebut bersifat probabilistik dan sering memicu *false positive* pada tulisan formal manusia. |
 | **Sinkronisasi Sitasi** | Mengecek kesesuaian antara **sitasi in-text formal** (penulis-tahun atau nomor) dan daftar pustaka: sitasi menggantung (`CITE-001`), entri daftar pustaka yang tidak ditemukan sebagai sitasi in-text formal (`CITE-002`), dan lainnya. Isi catatan kaki/akhir `.docx` dan definisi `[^n]` Markdown dibaca (sejak v0.2b); sitasi di dalamnya (APA, gaya hukum "Nama, Judul, Penerbit, Kota, Tahun, hlm. N", `Ibid.`, `Op. cit.`/`Loc. cit.`) dihitung di paragraf perujuk. `CITE-002` turun ke `INFO` hanya bila naskah punya penanda catatan kaki yang isinya tidak terbaca. | Tidak mengoreksi secara otomatis gaya selingkung khusus tiap prodi/kampus. Isi catatan kaki PDF tidak terbaca. Catatan yang hanya berisi URL atau tidak memuat penulis dan tahun tidak menghasilkan sitasi. |
 | **Audit Draf Mandiri (`v0.2a`, offline, tanpa `./refs/`)** | `GROUND-001`: menandai paragraf dengan klaim empiris/rujukan studi ("penelitian menunjukkan...", persentase, angka besar) tanpa sitasi in-text formal. `SIM-001`: menandai paragraf yang hampir identik antar bagian, satu temuan per pasangan paragraf. Data/hasil sendiri, rujukan silang (Tabel/Gambar), rujukan hukum (Pasal/Putusan), serta bagian yang dikecualikan profil (misalnya Abstrak, Kesimpulan, Metode, Prosedur) tidak ditandai. | **Heuristik, bukan bukti.** Hanya mengecek ada/tidaknya sitasi, bukan apakah sumbernya benar mendukung klaim. Paragraf yang punya satu sitasi dianggap tercakup; catatan kaki hanya menahan temuan bila isinya memuat sitasi (catatan penjelasan saja tidak menahan). Pada PDF, penanda catatan kaki tidak terdeteksi sehingga temuan dibatasi `INFO`. Naskah tanpa sitasi yang terbaca hanya menghasilkan satu catatan tingkat dokumen. |
 | **Keabsahan Referensi Online** | Memverifikasi keaslian judul, penulis, tahun, dan DOI ke database akademik terbuka (**Crossref** & **OpenAlex**) dengan cache SQLite lokal. | Tidak bisa memverifikasi naskah lokal internal kampus, laporan kerja praktik tak terindeks, atau artikel yang tidak memiliki metadata terbuka. |
@@ -94,7 +94,7 @@ Jika Anda menggunakan AI sebagai asisten pendamping menulis atau menyunting nask
 Mengapa demikian? Karena ada tiga kemampuan teknis yang dibutuhkan agar AI aman dipakai dalam konteks akademik:
 
 1. **Folder / File Accessing:**
-   AI dapat membaca langsung file PDF jurnal asli di dalam folder `./refs/`, membaca draf naskah lokal Anda, dan membaca daftar aturan di `rules/`. AI tidak perlu "mengira-ngira" isi jurnal dari ingatannya.
+   AI dapat membaca langsung file PDF jurnal asli di dalam folder `./refs/`, membaca draf naskah lokal Anda, dan membaca daftar aturan di `src/naskah_lint/rules/`. AI tidak perlu "mengira-ngira" isi jurnal dari ingatannya.
 2. **Terminal / CLI Execution:**
    AI dapat menjalankan perintah `naskah-lint` langsung di terminal workspace, membaca hasil audit terstruktur (terminal/JSON), lalu menunjukkan bagian mana yang keliru berdasarkan bukti nyata dari laporan audit.
 3. **Context Grounding:**
@@ -340,7 +340,7 @@ naskah-lint check bab1_3_skripsi.docx --profile skripsi --html audit_skripsi.htm
 - **v0.0 — Pondasi & Dokumentasi Awal (`Selesai`)**
   - Struktur folder repositori, `AGENTS.md`, lisensi MIT, `.gitignore` ramah privasi, konfigurasi `pyproject.toml`.
   - Skema data inti Pydantic v2 (`Document`, `Citation`, `Issue`, `AuditReport`).
-  - Loader profil YAML, `JsonReporter`, serta paket awal aturan YAML (`rules/id/`, `rules/en/`, `rules/profiles/`).
+  - Loader profil YAML, `JsonReporter`, serta paket awal aturan YAML (`src/naskah_lint/rules/id/`, `en/`, `profiles/`).
 - **v0.1 Tahap A — Core Pipeline Offline End-to-End (`Selesai`)**
   - Parser `MarkdownParser` (`markdown_parser.py`), `DocxParser` (*best-effort* via `python-docx`), dan `CitationExtractor` (heuristik APA, Harvard, IEEE) serta `assemble_document()`.
   - Analyzer offline: `SlopLinter` (frasa klise, transisi kaku, sinyal format, *burstiness*) dan `CitationSyncAnalyzer` (sitasi yatim dua arah, duplikat, ketidakcocokan gaya).
@@ -402,7 +402,7 @@ naskah-lint check bab1_3_skripsi.docx --profile skripsi --html audit_skripsi.htm
 Anda tidak harus bisa memrogram Python untuk ikut membantu menyempurnakan `naskah-lint`:
 
 1. **Menambah Daftar Frasa Klise AI (Paling Mudah):**
-   - Buka [rules/id/ai_slop_phrases.yaml](../rules/id/ai_slop_phrases.yaml) atau [rules/en/ai_slop_phrases.yaml](../rules/en/ai_slop_phrases.yaml).
+   - Buka [src/naskah_lint/rules/id/ai_slop_phrases.yaml](../src/naskah_lint/rules/id/ai_slop_phrases.yaml) atau [src/naskah_lint/rules/en/ai_slop_phrases.yaml](../src/naskah_lint/rules/en/ai_slop_phrases.yaml).
    - Tambahkan frasa terjemahan AI atau pola transisi kaku yang sering Anda temui, lengkapi dengan alasan dan saran perbaikannya, lalu ajukan **Pull Request** atau buka Issue lewat template [Usulan Aturan Anti-Slop Baru](../.github/ISSUE_TEMPLATE/new_slop_rule.md).
 2. **Kontribusi Kode & Pengujian:**
    - Baca [AGENTS.md](../AGENTS.md) dan [CONTRIBUTING.md](../CONTRIBUTING.md) sebelum mengirim Pull Request.
@@ -418,7 +418,7 @@ Detail arsitektur 4-layer dapat dilihat di [docs/architecture.md](architecture.m
 naskah-lint/
 ├── .github/                  # Template issue & workflow CI
 ├── docs/                     # Dokumentasi arsitektur, aturan YAML, & keterbatasan
-├── rules/                    # Aturan YAML (id/, en/ termasuk grounding_signals.yaml) dan profil (profiles/)
+├── src/naskah_lint/rules/    # Aturan YAML bawaan (id/, en/ termasuk grounding_signals.yaml) dan profil (profiles/)
 ├── src/naskah_lint/
 │   ├── cli.py                # Antarmuka CLI Typer
 │   ├── config.py             # Loader profil & validator aturan YAML (slop & grounding_signals)

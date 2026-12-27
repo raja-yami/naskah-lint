@@ -103,7 +103,7 @@ def check(
     rules_dir: Path | None = typer.Option(
         None,
         "--rules-dir",
-        help="Folder aturan YAML. Bawaan: ./rules, lalu folder rules di repositori.",
+        help="Folder aturan YAML. Bawaan: ./rules (jika ada), lalu aturan bawaan package.",
     ),
     refs_dir: Path | None = typer.Option(
         None,
