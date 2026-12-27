@@ -161,7 +161,7 @@ def test_check_uses_the_index_only_with_refs_dir_and_verify_refs_stays_inactive(
     assert "aktif untuk source_grounding" in note and "similarity" in note
     assert "belum tersedia" not in note
     assert db.exists()
-    out = _flat(runner.invoke(app, ["check", "--help"]).output)
+    out = _flat(runner.invoke(app, ["check", "--help"], env={"COLUMNS": "200"}).output)
     assert "Aktif untuk source_grounding dan" in out and "BELUM tersedia" not in out
     out = _flat(runner.invoke(app, ["verify-refs", "--help"]).output)
     assert "BELUM AKTIF" in out and "TIDAK dibaca" in out

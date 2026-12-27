@@ -67,6 +67,26 @@ class RuntimeConfig(BaseModel):
     llm_allow_remote: bool = False
 
 
+# Salinan ringan dari storage.semantic_cache.DEFAULT_SEMANTIC_DB_PATH (dijaga sama oleh tes) agar
+# mengimpor CLI/pipeline tidak memuat modul LLM atau cache semantik pada jalur offline.
+DEFAULT_SEMANTIC_DB_PATH = Path(".naskah-lint/semantic.sqlite")
+DEFAULT_SEMANTIC_MAX_CLAIMS = 10
+DEFAULT_SEMANTIC_TIMEOUT = 30.0
+
+
+class SemanticOptions(BaseModel):
+    """Opsi ``--semantic`` (audit klaim via LLM). Tanpa objek ini tidak ada panggilan LLM."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: Literal["ollama", "openai"] = "ollama"
+    model: str | None = None
+    base_url: str | None = None
+    allow_remote: bool = False
+    max_claims: int = Field(default=DEFAULT_SEMANTIC_MAX_CLAIMS, ge=1)
+    timeout: float = Field(default=DEFAULT_SEMANTIC_TIMEOUT, gt=0)
+    db_path: Path = DEFAULT_SEMANTIC_DB_PATH
+
 MatchType = Literal["phrase", "regex", "sentence_start_cluster", "burstiness"]
 
 

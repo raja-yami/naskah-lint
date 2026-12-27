@@ -34,7 +34,7 @@ def _flat(text: str) -> str:
 
 
 def test_check_help_labels_refs_dir_honestly_and_verify_refs_stays_inactive() -> None:
-    out = _flat(runner.invoke(app, ["check", "--help"]).output)
+    out = _flat(runner.invoke(app, ["check", "--help"], env={"COLUMNS": "200"}).output)
     assert "Aktif untuk source_grounding dan" in out and "BELUM tersedia" not in out
     out = _flat(runner.invoke(app, ["verify-refs", "--help"]).output)
     assert "BELUM AKTIF" in out and "TIDAK dibaca" in out

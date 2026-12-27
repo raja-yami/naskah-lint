@@ -62,14 +62,15 @@ def test_check_tex_reports_not_implemented(tmp_path: Path) -> None:
     assert "Belum tersedia" in result.output
 
 
-def test_stub_flags_warn_honestly(sample_md: Path, tmp_path: Path) -> None:
+def test_semantic_without_refs_dir_warns_honestly(sample_md: Path, tmp_path: Path) -> None:
     cache_db = tmp_path / "cache.sqlite3"
     result = runner.invoke(
         app,
         ["check", str(sample_md), "--semantic", "--cache-db", str(cache_db)],
     )
     assert result.exit_code == 0
-    assert "--semantic belum diimplementasikan" in result.output
+    assert "--semantic butuh --refs-dir" in result.output
+    assert "belum diimplementasikan" not in result.output
 
 
 def test_verify_refs_requires_manuscript_for_now_and_runs_with_cache(
